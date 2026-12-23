@@ -1,0 +1,291 @@
+"""Local dev telemetry for live agent debugging on the dev branch.
+
+Writes strictly inside runtime/ (gitignored) without affecting normal behavior
+when debug flags are absent:
+- runtime/events.jsonl: real-time structured Journal stream (rotated at 5 MB).
+- runtime/ui-events.log: mirror of Panel.note() UI log entries (rotated at 2 MB).
+- runtime/snap.request: one-shot remote snapshot trigger (optional tag text).
+  Saves the next raw frame with UID redacted into runtime/debug_frames/ and
+  deletes snap.request automatically.
+- runtime/debug.on (or OKSP_DEBUG=1): enables throttled combat_probe metrics,
+  input_diag failure reasons, and ring-buffered UID-redacted keyframe snapshots.
+"""
+import json
+import logging
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from combat import ANCHORS, defense_prompt, hud_scores
+from project_paths import ROOT
+from screen import redact_preview_uid
+
+_TAG_RE = re.compile(r'[^A-Za-z0-9_-]+')
+
+
+def _sanitize_tag(raw, default='manual'):
+    clean = _TAG_RE.sub('_', (raw or '').strip()).strip('_')
+    return clean[:32] or default
+
+
+def _rotate_if_needed(path, max_bytes):
+    try:
+        if path.exists() and path.stat().st_size >= max_bytes:
+            backup = path.with_name(path.name + '.1')
+            os.replace(path, backup)
+    except OSError:
+        pass
+
+
+def probe_prompts(small, *, strip_override=None):
+    """Return best template match scores for both defense prompts on a 720p frame."""
+    left, top = 598, 434
+    center = small[top:520, left:682] if strip_override is None else strip_override
+    gray = cv2.cvtColor(center, cv2.COLOR_BGR2GRAY) if center.ndim == 3 else center
+    hit, hit_xy = defense_prompt(small, strip_override=strip_override)
+    detail = {'bottom': strip_override is not None}
+    for move in ('guard', 'dodge'):
+        best = {'key': 0.0, 'text': 0.0, 'stage': -1, 'xy': []}
+        for stage, (icon, text) in enumerate(zip(ANCHORS['key_' + move], ANCHORS['text_' + move])):
+            ih, iw = icon.shape
+            start = 640 - left - iw // 2 - 20
+            strip = gray[:66, start:start + iw + 40]
+            _, sc, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(strip, icon, cv2.TM_CCOEFF_NORMED))
+            x += start
+            cx = x + iw // 2
+            label = gray[y + 19:y + 38, cx - 14:cx + 14]
+            if label.shape[0] >= text.shape[0] and label.shape[1] >= text.shape[1]:
+                tsc = float(cv2.matchTemplate(label, text, cv2.TM_CCOEFF_NORMED).max())
+            else:
+                tsc = -1.0
+            if float(sc) > best['key']:
+                best = {
+                    'key': round(float(sc), 3),
+                    'text': round(tsc, 3),
+                    'stage': stage,
+                    'xy': [int(left + cx), int(top + y + ih // 2)],
+                }
+        detail[move] = best
+    detail['hit'] = hit
+    detail['hit_xy'] = list(hit_xy) if hit_xy else []
+    return detail
+
+
+class DevTelemetry:
+    def __init__(self, runtime_dir=None, *, max_events_bytes=5_000_000, max_ui_bytes=2_000_000,
+                 max_frames=30, probe_interval=0.5, idle_probe_interval=1.5, flag_poll=0.2):
+        base = runtime_dir or os.environ.get('OKSP_RUNTIME_DIR') or (ROOT / 'runtime')
+        self.runtime = Path(base)
+        self.events_path = self.runtime / 'events.jsonl'
+        self.ui_path = self.runtime / 'ui-events.log'
+        self.debug_flag = self.runtime / 'debug.on'
+        self.snap_request = self.runtime / 'snap.request'
+        self.frames_dir = self.runtime / 'debug_frames'
+        self.max_events_bytes = max_events_bytes
+        self.max_ui_bytes = max_ui_bytes
+        self.max_frames = max_frames
+        self.probe_interval = probe_interval
+        self.idle_probe_interval = idle_probe_interval
+        self.flag_poll = flag_poll
+        self._lock = threading.Lock()
+        self._flag_checked = -1e9
+        self._debug_on = False
+        self._snap_checked = -1e9
+        self._last_probe = -1e9
+        self._last_battle = False
+        self._last_hit = ''
+        self._last_near = False
+        self._last_snap = {}
+        self._frame_seq = 0
+        self._warned = False
+
+    def _warn_once(self, msg, exc):
+        if not self._warned:
+            self._warned = True
+            logging.warning('dev_telemetry %s: %s', msg, exc)
+
+    def _append_line(self, path, line, max_bytes):
+        with self._lock:
+            try:
+                self.runtime.mkdir(parents=True, exist_ok=True)
+                _rotate_if_needed(path, max_bytes)
+                with open(path, 'a', encoding='utf-8') as fh:
+                    fh.write(line + '\n')
+                    fh.flush()
+            except OSError as exc:
+                self._warn_once('write failed', exc)
+
+    def write_event(self, record):
+        payload = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+        self._append_line(self.events_path, payload, self.max_events_bytes)
+
+    def write_ui(self, msg):
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        self._append_line(self.ui_path, f'{stamp}  {msg}', self.max_ui_bytes)
+
+    def _emit_extra(self, kind, **fields):
+        record = {'time': round(time.time(), 3), 'kind': kind}
+        record.update(fields)
+        self.write_event(record)
+
+    def debug_enabled(self, now=None):
+        if os.environ.get('OKSP_DEBUG') == '1':
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._flag_checked >= self.flag_poll:
+            self._flag_checked = now
+            self._debug_on = self.debug_flag.exists()
+        return self._debug_on
+
+    def _consume_snap_request(self, now):
+        if now - self._snap_checked < self.flag_poll:
+            return None
+        self._snap_checked = now
+        if not self.snap_request.exists():
+            return None
+        try:
+            tag = self.snap_request.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            tag = ''
+        try:
+            self.snap_request.unlink()
+        except OSError as exc:
+            self._warn_once('unlink snap.request failed', exc)
+            return None
+        return _sanitize_tag(tag)
+
+    def _can_snap(self, key, now, cooldown):
+        if now - self._last_snap.get(key, -1e9) < cooldown:
+            return False
+        self._last_snap[key] = now
+        return True
+
+    def _save_frame(self, orig_raw, reason, layout, *, scores=None, prompts=None, label=''):
+        if orig_raw is None or getattr(orig_raw, 'ndim', 0) != 3 or orig_raw.size == 0:
+            return None
+        pic = np.ascontiguousarray(orig_raw.copy())
+        redact_preview_uid(pic)
+        ok, buf = cv2.imencode('.jpg', pic, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            return None
+        tag = _sanitize_tag(reason, 'snap')
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        ms = int((time.time() % 1) * 1000)
+        with self._lock:
+            self._frame_seq += 1
+            filename = f'{self._frame_seq:04d}-{stamp}_{ms:03d}-{tag}.jpg'
+            try:
+                self.frames_dir.mkdir(parents=True, exist_ok=True)
+                target = self.frames_dir / filename
+                tmp = target.with_suffix('.jpg.tmp')
+                tmp.write_bytes(buf.tobytes())
+                os.replace(tmp, target)
+                files = sorted(self.frames_dir.glob('*.jpg'))
+                for stale in files[:-self.max_frames]:
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+            except OSError as exc:
+                self._warn_once('save snapshot failed', exc)
+                return None
+        rel = f'debug_frames/{filename}'
+        self._emit_extra(
+            'snapshot',
+            file=rel,
+            reason=tag,
+            layout=getattr(layout, 'label', ''),
+            raw_shape=[int(orig_raw.shape[0]), int(orig_raw.shape[1])],
+            label=label,
+            hud_scores=scores,
+            prompt=prompts,
+        )
+        return rel
+
+    def on_frame(self, orig_raw, small, layout, battle, now, *, strip=None):
+        try:
+            manual_tag = self._consume_snap_request(now)
+            debug = self.debug_enabled(now)
+            if not manual_tag and not debug:
+                self._last_battle = bool(battle)
+                self._last_hit = ''
+                self._last_near = False
+                return
+            scores = [round(float(x), 3) for x in hud_scores(small)]
+            prompts = probe_prompts(small, strip_override=strip)
+            if manual_tag:
+                self._save_frame(orig_raw, manual_tag, layout, scores=scores, prompts=prompts,
+                                 label=battle[0] if battle else '')
+            if not debug:
+                return
+            in_battle = bool(battle)
+            hit = prompts['hit']
+            near = (not hit) and any(
+                prompts[m]['key'] >= 0.45 or prompts[m]['text'] >= 0.40
+                for m in ('guard', 'dodge')
+            )
+            entered = in_battle and not self._last_battle
+            interval = self.probe_interval if in_battle else self.idle_probe_interval
+            changed = (hit and hit != self._last_hit) or (near and not self._last_near) or entered
+            if changed or now - self._last_probe >= interval:
+                self._last_probe = now
+                self._emit_extra(
+                    'combat_probe',
+                    layout=getattr(layout, 'label', ''),
+                    raw_shape=[int(orig_raw.shape[0]), int(orig_raw.shape[1])],
+                    active=in_battle,
+                    battle=list(battle) if battle else None,
+                    hud_scores=scores,
+                    prompt=prompts,
+                )
+            if entered and self._can_snap('enter', now, 0.5):
+                self._save_frame(orig_raw, 'enter_battle', layout, scores=scores, prompts=prompts,
+                                 label=battle[0])
+            elif hit and hit != self._last_hit and self._can_snap('hit', now, 0.25):
+                self._save_frame(orig_raw, f'hit_{hit}', layout, scores=scores, prompts=prompts,
+                                 label=battle[0])
+            elif near and not self._last_near and self._can_snap('near', now, 0.6):
+                self._save_frame(orig_raw, 'near_miss', layout, scores=scores, prompts=prompts,
+                                 label=battle[0] if battle else '')
+            self._last_battle = in_battle
+            self._last_hit = hit
+            self._last_near = near
+        except Exception as exc:
+            self._warn_once('on_frame failed', exc)
+
+    def on_input(self, move, sent, attempt, *, background, frame_age_ms, label,
+                 orig_raw=None, layout=None, now=None):
+        try:
+            now = time.monotonic() if now is None else now
+            debug = self.debug_enabled(now)
+            if sent and not debug:
+                return
+            self._emit_extra(
+                'input_diag',
+                move=move,
+                sent=bool(sent),
+                pressed=bool(getattr(attempt, 'pressed', False)),
+                switched=bool(getattr(attempt, 'switched', False)),
+                cursor_busy=getattr(attempt, 'cursor_busy', ''),
+                cursor_moved=bool(getattr(attempt, 'cursor_moved', False)),
+                cursor_wait_timeout=bool(getattr(attempt, 'cursor_wait_timeout', False)),
+                background=bool(background),
+                frame_age_ms=frame_age_ms,
+                label=label,
+            )
+            if not sent and debug and orig_raw is not None and self._can_snap('not_sent', now, 0.5):
+                self._save_frame(orig_raw, f'not_sent_{move}', layout, label=label)
+        except Exception as exc:
+            self._warn_once('on_input failed', exc)
+
+
+def install(worker, runtime_dir=None):
+    telemetry = DevTelemetry(runtime_dir=runtime_dir)
+    worker.telemetry = telemetry
+    worker.journal.set_sink(telemetry.write_event)
+    return telemetry

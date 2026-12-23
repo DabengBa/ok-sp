@@ -12,10 +12,15 @@ from pathlib import Path
 
 
 class Journal:
-    def __init__(self,limit=300):
+    def __init__(self,limit=300,sink=None):
         self._lock=threading.Lock()
         self._items=deque(maxlen=limit)
         self._seq=0
+        self._sink=sink
+
+    def set_sink(self,sink):
+        with self._lock:
+            self._sink=sink
 
     def clear(self):
         with self._lock:
@@ -28,7 +33,11 @@ class Journal:
             record={'seq':self._seq,'time':round(time.time(),3),'kind':str(kind)}
             record.update(fields)
             self._items.append(record)
-            return dict(record)
+            sink=self._sink
+            copy=dict(record)
+        if sink is not None:
+            sink(copy)
+        return copy
 
     def snapshot(self):
         with self._lock:

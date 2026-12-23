@@ -161,6 +161,7 @@ class Worker(QObject):
         self.combat_paused=False
         self.attack=BasicAttack()
         self.journal=Journal()
+        self.telemetry=None
         self.version=0
         self.exit=threading.Event()
         self.probe=False
@@ -469,6 +470,7 @@ class Worker(QObject):
                         hotel.interrupt()
                         setup_wait=None
                     previous_layout=layout
+                    orig_raw=raw
                     strip=defense_strip(raw,layout)
                     raw=layout.frame(raw)
                     small=task_frame(raw)
@@ -511,6 +513,8 @@ class Worker(QObject):
                         if not self.assists.allow(small,battle[2],cfg['guard'],cfg['dodge'],
                                                   strip_override=strip,repeat=guard.details.get('decision')=='repeat'):
                             battle=(battle[0],battle[1],'')
+                    if self.telemetry is not None:
+                        self.telemetry.on_frame(orig_raw,small,layout,battle,stamp,strip=strip)
                     task_seen=None
                     story_visible=False
                     story_active=False
@@ -949,6 +953,10 @@ class Worker(QObject):
                         self.journal.add('input',move=move,label=seen.label,background=bool(bg),
                                          pressed=bool(attempt.pressed),result=result)
                         frame_log.record('输入',mode,seen.label,stamp,move,result)
+                        if self.telemetry is not None:
+                            self.telemetry.on_input(move,sent,attempt,background=bool(bg),
+                                                    frame_age_ms=round((CLOCK()-stamp)*1000,1),
+                                                    label=seen.label,orig_raw=orig_raw,layout=layout,now=CLOCK())
                         if door_move and last_door_report!=(hotel.route.floor,result):
                             last_door_report=hotel.route.floor,result
                             message={'sent':'后台投递' if bg else '前台发送',

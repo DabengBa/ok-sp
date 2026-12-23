@@ -101,6 +101,10 @@ class Panel(Shell):
         self.brand_icon=QIcon(str(icon_path)) if icon_path.is_file() else None
         self.setWindowTitle("OK-SP  ·  白银之城助手  ·  标准版"+(' · '+session if session else ''))
         self.worker=Worker()
+        self.telemetry=None
+        if '--self-test' not in sys.argv:
+            import dev_telemetry
+            self.telemetry=dev_telemetry.install(self.worker,RUNTIME)
         self.daily=Daily()
         self.entering=False
         self.coffee=Coffee()
@@ -350,6 +354,8 @@ class Panel(Shell):
         if getattr(self,"forward_note",None):self.forward_note(msg)
         if PACKAGED and '防御后已重新按下普攻' in msg:
             print(time.strftime('%Y-%m-%d %H:%M:%S'),msg,flush=True)
+        if self.telemetry is not None:
+            self.telemetry.write_ui(msg)
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
