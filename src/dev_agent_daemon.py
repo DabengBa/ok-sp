@@ -1,0 +1,631 @@
+"""Host-side autonomous dev executor daemon + file-queue IPC bus (dev branch only).
+
+Bridges the sandboxed coding agent and the live Windows desktop game session
+through runtime/agent_bus/ (gitignored):
+- The user launches this daemon ONCE in their normal Windows desktop session
+  (via start_dev_daemon.bat).
+- The agent writes command files to runtime/agent_bus/cmd_<id>.json (or calls
+  `--send '<json>'`).
+- The daemon executes each command in a fresh Python subprocess so every code
+  edit in src/*.py takes effect immediately without restarting anything.
+- Pressing F8 (VK_F8 = 0x77) immediately terminates any running command.
+"""
+import argparse
+import importlib
+import inspect
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import cv2
+import numpy as np
+
+from project_paths import ROOT
+
+DEFAULT_BUS_DIR = ROOT / 'runtime' / 'agent_bus'
+
+
+def _atomic_write_json(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(tmp, path)
+
+
+def _save_redacted(path, img, *, overlay=None, quality=90):
+    from screen import redact_preview_uid
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pic = np.ascontiguousarray(img.copy())
+    redact_preview_uid(pic)
+    if overlay is not None:
+        overlay(pic)
+    ok, buf = cv2.imencode('.jpg', pic, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise RuntimeError(f'Failed to encode JPEG: {path}')
+    tmp = path.with_suffix('.jpg.tmp')
+    tmp.write_bytes(buf.tobytes())
+    os.replace(tmp, path)
+    return path
+
+
+def _rel_runtime(path):
+    runtime_dir = ROOT / 'runtime'
+    try:
+        return Path(path).resolve().relative_to(runtime_dir.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _grab_live(h):
+    from screen import Capture
+    from viewport import Viewport, task_frame
+    cam = Capture()
+    try:
+        raw = cam.grab(h)
+    finally:
+        cam.close()
+    layout = Viewport.detect(raw)
+    small = task_frame(layout.frame(raw))
+    return raw, small, layout
+
+
+def _json_safe(obj):
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(x) for x in obj]
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if hasattr(obj, 'label') and hasattr(obj, 'action'):
+        return {
+            'label': str(getattr(obj, 'label', '')),
+            'action': str(getattr(obj, 'action', '')),
+            'point': list(getattr(obj, 'point', ()) or ()),
+        }
+    return str(obj)
+
+
+def _exec_ping(cmd, bus_dir):
+    from screen import locate, read_only, w
+    h = int(locate() or 0)
+    title = ''
+    if h:
+        try:
+            title = w.GetWindowText(h)
+        except Exception:
+            title = ''
+    return {
+        'ok': True,
+        'op': 'ping',
+        'game_hwnd': h,
+        'read_only': bool(read_only(h)) if h else None,
+        'window_title': title,
+        'foreground': bool(h and w.GetForegroundWindow() == h),
+    }
+
+
+def _exec_snap(cmd, bus_dir):
+    import daily
+    import daily_vision as dv
+    from screen import locate, read_only
+    from vision import Vision
+
+    h = int(locate() or 0)
+    if not h:
+        return {'ok': False, 'op': 'snap', 'error': 'game_window_not_found'}
+    raw, small, layout = _grab_live(h)
+    nav = dv.navigation(small)
+    stage = ''
+    if cmd.get('ocr', True):
+        plan = dv.Plan(
+            budget=int(cmd.get('budget', 0)),
+            estate=bool(cmd.get('estate', True)),
+            rewards=bool(cmd.get('rewards', True)),
+            coffee=bool(cmd.get('coffee', True)),
+        )
+        stage = daily.start_stage(small, Vision(), plan)
+    tag = str(cmd.get('id', 'snap'))
+    out_file = bus_dir / 'frames' / f'{tag}_snap.jpg'
+    _save_redacted(out_file, raw)
+    return {
+        'ok': True,
+        'op': 'snap',
+        'game_hwnd': h,
+        'read_only': bool(read_only(h)),
+        'raw_shape': [int(raw.shape[0]), int(raw.shape[1])],
+        'layout': layout.label,
+        'navigation': nav,
+        'start_stage': stage,
+        'file': _rel_runtime(out_file),
+    }
+
+
+def _invoke_vision_callable(spec, small, reader):
+    mod_name, sep, attr_name = spec.partition(':')
+    if not sep or not mod_name or not attr_name:
+        raise ValueError(f'Invalid callable spec (expected module:func): {spec}')
+    mod = importlib.import_module(mod_name)
+    fn = getattr(mod, attr_name)
+    sig = inspect.signature(fn)
+    params = [
+        p for p in sig.parameters.values()
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    names = [p.name.lower() for p in params]
+    if len(params) >= 2:
+        if names[0] in ('reader', 'vision', 'ocr'):
+            return fn(reader, small)
+        return fn(small, reader)
+    return fn(small)
+
+
+def _exec_eval_vision(cmd, bus_dir):
+    import dev_vision_check as dvc
+    from screen import locate
+    from vision import Vision
+
+    tag = str(cmd.get('id', 'vis'))
+    image_arg = cmd.get('image')
+    if image_arg:
+        raw = dvc.read_image(Path(image_arg))
+        small, layout_label = dvc.normalize_to_720p(raw)
+    else:
+        h = int(locate() or 0)
+        if not h:
+            return {'ok': False, 'op': 'eval_vision', 'error': 'game_window_not_found'}
+        raw, small, layout = _grab_live(h)
+        layout_label = layout.label
+
+    banks = cmd.get('banks')
+    if isinstance(banks, str):
+        banks = [b.strip() for b in banks.split(',') if b.strip()]
+    coord = cmd.get('coord', '720p')
+    rois = [dvc.parse_roi(r, coord=coord) for r in (cmd.get('rois') or [])]
+    points = [dvc.parse_point(p, coord=coord) for p in (cmd.get('points') or [])]
+
+    template_hits = dvc.match_templates(
+        small,
+        banks=banks,
+        min_score=float(cmd.get('min_score', 0.5)),
+        hits_only=bool(cmd.get('hits_only', False)),
+        top=int(cmd.get('top', 15)),
+    ) if banks else []
+
+    roi_stats = [dvc.inspect_roi(small, r) for r in rois]
+    callable_results = {}
+    callable_hits = []
+    callables = cmd.get('callables') or []
+    if callables:
+        reader = Vision() if cmd.get('ocr', True) else None
+        for spec in callables:
+            res = _invoke_vision_callable(spec, small, reader)
+            callable_results[spec] = _json_safe(res)
+            items = res if isinstance(res, (list, tuple)) else [res]
+            for item in items:
+                norm = dvc._normalize_callable_item(item, spec)
+                if norm is not None:
+                    callable_hits.append(norm)
+
+    pic = dvc.annotate_frame(
+        small,
+        template_hits=template_hits,
+        rois=roi_stats,
+        points=points,
+        callable_hits=callable_hits,
+        title=f'{tag} | {layout_label}',
+    )
+    out_file = bus_dir / 'frames' / f'{tag}_vis.jpg'
+    dvc.write_image(out_file, pic)
+    return {
+        'ok': True,
+        'op': 'eval_vision',
+        'layout': layout_label,
+        'file': _rel_runtime(out_file),
+        'templates': template_hits,
+        'rois': roi_stats,
+        'points': points,
+        'callables': callable_results,
+    }
+
+
+def _exec_action(cmd, bus_dir):
+    import daily_vision as dv
+    from actions import InputAttempt, background_input, perform
+    from dev_telemetry import _annotate_dry_run
+    from screen import is_game, locate, owner, read_only, w
+    from viewport import client_point
+    from vision import Seen
+
+    h = int(locate() or 0)
+    if not h:
+        return {'ok': False, 'op': 'action', 'error': 'game_window_not_found'}
+    if read_only(h):
+        return {'ok': False, 'op': 'action', 'error': 'game_window_read_only'}
+
+    move = str(cmd.get('move', ''))
+    if not move:
+        return {'ok': False, 'op': 'action', 'error': 'missing_move'}
+
+    coord = cmd.get('coord', '720p')
+    pt_in = cmd.get('point') or []
+    pt_2560 = ()
+    if len(pt_in) == 2:
+        if coord == '2560':
+            pt_2560 = (int(pt_in[0]), int(pt_in[1]))
+        else:
+            pt_2560 = (int(pt_in[0]) * 2, int(pt_in[1]) * 2)
+
+    raw_before, small_before, layout = _grab_live(h)
+    nav_before = dv.navigation(small_before)
+    cxy = list(client_point(layout, pt_2560)) if pt_2560 else None
+    tag = str(cmd.get('id', 'act'))
+    dry_run = bool(cmd.get('dry_run', False))
+
+    before_file = bus_dir / 'frames' / f'{tag}_before.jpg'
+    prefix = 'DRY-RUN' if dry_run else 'ACTION'
+    _save_redacted(
+        before_file,
+        raw_before,
+        overlay=lambda pic: _annotate_dry_run(
+            pic, move, str(cmd.get('label', '')),
+            pt=list(pt_2560) if pt_2560 else None,
+            client_xy=cxy,
+            prefix=prefix,
+        ),
+    )
+
+    if dry_run:
+        return {
+            'ok': True,
+            'op': 'action',
+            'dry_run': True,
+            'move': move,
+            'point_2560': list(pt_2560) if pt_2560 else None,
+            'client_point': cxy,
+            'nav_before': nav_before,
+            'before': _rel_runtime(before_file),
+        }
+
+    bg = bool(cmd.get('background', w.GetForegroundWindow() != h))
+    ident = owner(h)
+    attempt = InputAttempt()
+    cfg = dict(
+        prepare_combat=True,
+        daily_nav=True,
+        background=bg,
+        cursor_sync=bool(cmd.get('cursor_sync', True)),
+        mouse_guard=bool(cmd.get('mouse_guard', True)),
+        allow_covered_input=bg,
+        attempt=attempt,
+    )
+    valid = lambda: is_game(h) and owner(h) == ident and not w.IsIconic(h)
+    seen = Seen(str(cmd.get('label', 'agent_action')), move, pt_2560)
+    dispatch = background_input if bg else perform
+    sent = bool(dispatch(h, move, seen, cfg, valid, layout))
+
+    delay = float(cmd.get('delay', 0.7))
+    if delay > 0:
+        time.sleep(delay)
+
+    raw_after, small_after, layout_after = _grab_live(h)
+    nav_after = dv.navigation(small_after)
+    after_file = bus_dir / 'frames' / f'{tag}_after.jpg'
+    _save_redacted(after_file, raw_after)
+
+    return {
+        'ok': True,
+        'op': 'action',
+        'dry_run': False,
+        'move': move,
+        'sent': sent,
+        'pressed': bool(attempt.pressed),
+        'cursor_busy': getattr(attempt, 'cursor_busy', ''),
+        'point_2560': list(pt_2560) if pt_2560 else None,
+        'client_point': cxy,
+        'nav_before': nav_before,
+        'nav_after': nav_after,
+        'before': _rel_runtime(before_file),
+        'after': _rel_runtime(after_file),
+    }
+
+
+class _HeadlessSignal:
+    def __init__(self, sink):
+        self._sink = sink
+
+    def emit(self, msg):
+        self._sink(str(msg))
+
+
+def _exec_run_step(cmd, bus_dir):
+    import daily
+    import daily_vision as dv
+    from actions import BasicAttack
+    from dev_telemetry import DevTelemetry
+    from screen import locate, read_only
+
+    h = int(locate() or 0)
+    if not h:
+        return {'ok': False, 'op': 'run_step', 'error': 'game_window_not_found'}
+    if read_only(h):
+        return {'ok': False, 'op': 'run_step', 'error': 'game_window_read_only'}
+
+    step = str(cmd.get('step', ''))
+    if not step:
+        return {'ok': False, 'op': 'run_step', 'error': 'missing_step'}
+
+    tag = str(cmd.get('id', 'step'))
+    dry_run = bool(cmd.get('dry_run', False))
+    plan_kwargs = dict(cmd.get('plan') or {})
+    plan_kwargs.setdefault('background', True)
+    plan_kwargs.setdefault('estate', True)
+    plan_kwargs.setdefault('rewards', True)
+    plan_kwargs.setdefault('coffee', True)
+    plan_kwargs.setdefault('budget', 0)
+    plan = dv.Plan(**plan_kwargs)
+
+    notes = []
+    telemetry = DevTelemetry(ROOT / 'runtime', flag_poll=0.0)
+    telemetry._daily_trace_on = True
+    if dry_run:
+        os.environ['OKSP_DRY_RUN'] = '1'
+    os.environ['OKSP_DAILY_TRACE'] = '1'
+
+    job = SimpleNamespace(
+        book=daily.Ledger(plan),
+        stop=threading.Event(),
+        attack=BasicAttack(),
+        progress=_HeadlessSignal(notes.append),
+        telemetry=telemetry,
+        ledger=None,
+    )
+
+    trace_dir = ROOT / 'runtime' / 'daily_trace'
+    before_traces = set(trace_dir.glob('*.jpg')) if trace_dir.is_dir() else set()
+
+    raw_before, small_before, _ = _grab_live(h)
+    nav_before = dv.navigation(small_before)
+    before_file = bus_dir / 'frames' / f'{tag}_before.jpg'
+    _save_redacted(before_file, raw_before)
+
+    route = daily.Route(job, h)
+    result_val = None
+    error_msg = None
+    tb_text = None
+    try:
+        if step == 'daily:home':
+            route.home()
+        elif step == 'daily:estate':
+            initial = route.page(*daily.START_PAGES, timeout=10, starting=True)
+            route.estate(initial)
+        elif step == 'daily:gifts':
+            route.gifts()
+        elif step == 'daily:battle_pass':
+            route.battle_pass()
+        elif step == 'daily:stages':
+            route.stages()
+        elif step == 'daily:setup':
+            route.setup()
+        elif step == 'daily:execute':
+            result_val = route.execute()
+        elif ':' in step:
+            mod_name, _, attr_name = step.partition(':')
+            mod = importlib.import_module(mod_name)
+            fn = getattr(mod, attr_name)
+            result_val = fn(route)
+        else:
+            raise ValueError(f'Unknown step: {step}')
+    except Exception as exc:
+        error_msg = f'{type(exc).__name__}: {exc}'
+        tb_text = traceback.format_exc()
+        if route.last_raw is not None:
+            telemetry.on_daily_error(error_msg, label=route.last_note, orig_raw=route.last_raw, layout=route.shape)
+    finally:
+        try:
+            route.attack.release()
+        except Exception:
+            pass
+        try:
+            route.cam.close()
+        except Exception:
+            pass
+
+    after_file = bus_dir / 'frames' / f'{tag}_after.jpg'
+    nav_after = ''
+    try:
+        raw_after, small_after, _ = _grab_live(h)
+        nav_after = dv.navigation(small_after)
+        _save_redacted(after_file, raw_after)
+        after_rel = _rel_runtime(after_file)
+    except Exception:
+        after_rel = None
+
+    after_traces = set(trace_dir.glob('*.jpg')) if trace_dir.is_dir() else set()
+    new_traces = [_rel_runtime(p) for p in sorted(after_traces - before_traces)]
+
+    return {
+        'ok': error_msg is None,
+        'op': 'run_step',
+        'step': step,
+        'dry_run': dry_run,
+        'nav_before': nav_before,
+        'nav_after': nav_after,
+        'before': _rel_runtime(before_file),
+        'after': after_rel,
+        'notes': notes,
+        'trace_files': new_traces,
+        'result': _json_safe(result_val),
+        'error': error_msg,
+        'traceback': tb_text,
+    }
+
+
+HANDLERS = {
+    'ping': _exec_ping,
+    'snap': _exec_snap,
+    'eval_vision': _exec_eval_vision,
+    'action': _exec_action,
+    'run_step': _exec_run_step,
+}
+
+
+def execute_command_dict(cmd, bus_dir=DEFAULT_BUS_DIR):
+    bus_dir = Path(bus_dir)
+    op = str(cmd.get('op', '')).strip()
+    handler = HANDLERS.get(op)
+    if handler is None:
+        return {'ok': False, 'id': cmd.get('id', ''), 'op': op, 'error': f'unsupported_op: {op}'}
+    started = time.time()
+    try:
+        res = handler(cmd, bus_dir)
+    except Exception as exc:
+        res = {
+            'ok': False,
+            'op': op,
+            'error': f'{type(exc).__name__}: {exc}',
+            'traceback': traceback.format_exc(),
+        }
+    res.setdefault('id', cmd.get('id', ''))
+    res['elapsed_sec'] = round(time.time() - started, 3)
+    res['finished_at'] = round(time.time(), 3)
+    return res
+
+
+def _f8_pressed():
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000)
+    except Exception:
+        return False
+
+
+def _run_one_subprocess(cmd_path, res_path, timeout_sec):
+    proc = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), '--exec', str(cmd_path), '--out', str(res_path)],
+        cwd=str(ROOT),
+    )
+    deadline = time.monotonic() + max(5.0, float(timeout_sec))
+    while proc.poll() is None:
+        if _f8_pressed():
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return 'stopped_by_f8'
+        if time.monotonic() > deadline:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return f'timeout_after_{timeout_sec}s'
+        time.sleep(0.1)
+    return None if proc.returncode == 0 else f'exit_code_{proc.returncode}'
+
+
+def run_daemon(bus_dir=DEFAULT_BUS_DIR, poll_sec=0.15):
+    bus_dir = Path(bus_dir)
+    bus_dir.mkdir(parents=True, exist_ok=True)
+    heartbeat_path = bus_dir / 'daemon.json'
+    last_hb = 0.0
+    last_cmd_id = ''
+    print(f'[dev_agent_daemon] PID={os.getpid()} listening on {bus_dir}')
+    print('[dev_agent_daemon] Hot-reload enabled (fresh subprocess per command). Press F8 to abort a step, Ctrl+C to quit.')
+    try:
+        while True:
+            now = time.time()
+            if now - last_hb >= 1.0:
+                last_hb = now
+                _atomic_write_json(heartbeat_path, {
+                    'pid': os.getpid(),
+                    'alive_at': round(now, 3),
+                    'busy': False,
+                    'last_cmd': last_cmd_id,
+                })
+            cmds = sorted(bus_dir.glob('cmd_*.json'))
+            for cmd_path in cmds:
+                cmd_id = cmd_path.stem[len('cmd_'):]
+                res_path = bus_dir / f'res_{cmd_id}.json'
+                try:
+                    raw_cmd = json.loads(cmd_path.read_text(encoding='utf-8'))
+                except Exception as exc:
+                    _atomic_write_json(res_path, {'ok': False, 'id': cmd_id, 'error': f'bad_json: {exc}'})
+                    cmd_path.unlink(missing_ok=True)
+                    continue
+                timeout_sec = float(raw_cmd.get('timeout_sec', 90))
+                last_cmd_id = cmd_id
+                print(f'[dev_agent_daemon] >>> {cmd_id}: op={raw_cmd.get("op")} step={raw_cmd.get("step", "")}', flush=True)
+                _atomic_write_json(heartbeat_path, {
+                    'pid': os.getpid(),
+                    'alive_at': round(time.time(), 3),
+                    'busy': True,
+                    'last_cmd': cmd_id,
+                })
+                err = _run_one_subprocess(cmd_path, res_path, timeout_sec)
+                if err and not res_path.exists():
+                    _atomic_write_json(res_path, {'ok': False, 'id': cmd_id, 'op': raw_cmd.get('op', ''), 'error': err})
+                cmd_path.unlink(missing_ok=True)
+                print(f'[dev_agent_daemon] <<< {cmd_id}: done ({err or "ok"})', flush=True)
+            time.sleep(poll_sec)
+    except KeyboardInterrupt:
+        print('\n[dev_agent_daemon] Stopped by user.')
+    finally:
+        heartbeat_path.unlink(missing_ok=True)
+    return 0
+
+
+def send_and_wait(payload, bus_dir=DEFAULT_BUS_DIR, wait_sec=95.0):
+    bus_dir = Path(bus_dir)
+    bus_dir.mkdir(parents=True, exist_ok=True)
+    cmd_id = str(payload.get('id') or f'{int(time.time() * 1000)}')
+    payload = dict(payload, id=cmd_id)
+    cmd_path = bus_dir / f'cmd_{cmd_id}.json'
+    res_path = bus_dir / f'res_{cmd_id}.json'
+    res_path.unlink(missing_ok=True)
+    _atomic_write_json(cmd_path, payload)
+    deadline = time.monotonic() + float(wait_sec)
+    while time.monotonic() < deadline:
+        if res_path.exists():
+            return json.loads(res_path.read_text(encoding='utf-8'))
+        time.sleep(0.15)
+    raise TimeoutError(f'Timed out waiting for daemon response: {res_path}')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Host executor daemon for autonomous ok-sp dev loop')
+    parser.add_argument('--bus-dir', default=str(DEFAULT_BUS_DIR))
+    parser.add_argument('--exec', dest='exec_cmd', default='', help='Internal: execute one cmd JSON file')
+    parser.add_argument('--out', dest='out_res', default='', help='Internal: write result JSON file')
+    parser.add_argument('--send', default='', help='Client helper: send a JSON command and wait for result')
+    parser.add_argument('--wait', type=float, default=95.0, help='Client wait timeout in seconds')
+    args = parser.parse_args(argv)
+
+    bus_dir = Path(args.bus_dir)
+    if args.exec_cmd:
+        cmd = json.loads(Path(args.exec_cmd).read_text(encoding='utf-8'))
+        res = execute_command_dict(cmd, bus_dir=bus_dir)
+        _atomic_write_json(args.out_res, res)
+        return 0
+    if args.send:
+        payload = json.loads(args.send)
+        res = send_and_wait(payload, bus_dir=bus_dir, wait_sec=args.wait)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get('ok') else 1
+    return run_daemon(bus_dir=bus_dir)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
