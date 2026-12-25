@@ -201,6 +201,8 @@ def _estate_income_visible(img,g,reader):
         rows=reader.words(img,160,50,330,102,.80,2)
         text=''.join(re.sub(r'\s+','',s) for s,_,_ in rows)
     except Exception:return False
+    # Ignore cooldown text such as "04:58后可领取收益" or partial OCR slices like "后可领取收益".
+    if re.search(r'[后收益:：\d]',text):return False
     return '当前可领取' in text or ('可领取' in text and len(text)<=8)
 
 

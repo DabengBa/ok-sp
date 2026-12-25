@@ -859,7 +859,7 @@ class Route:
                 # countdown with 召回. Do not issue another team or repeat.
                 if started and action[0] not in ('busy','verify','income_close'):return None
                 return action
-            op,x,y=self.stable(read,'一键派遣 · 未确认协助画面，未重复派遣或召回',timeout=15)
+            op,x,y=self.stable(read,'一键派遣 · 未确认协助画面，未重复派遣或召回',timeout=25 if not sent else 15)
             if op=='income':income_clicks+=1
             if op=='income_close':income_done=True
             if op=='open' and 'income' in sent:
@@ -880,7 +880,7 @@ class Route:
             if op=='busy':
                 self.note('一键派遣 · '+('派遣成功，已确认进行中' if started else '队伍正在协助，跳过'))
                 self.home()
-                if 'income' not in sent and not income_retry:
+                if 'income' not in sent and 'open' not in sent and not income_retry:
                     # Starting from the report / team page can finish dispatch
                     # before we ever see 城市地产. Re-enter once from the world
                     # to collect its top-left income; the active team is left

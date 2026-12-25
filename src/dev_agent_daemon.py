@@ -206,11 +206,21 @@ def _exec_eval_vision(cmd, bus_dir):
     ) if banks else []
 
     roi_stats = [dvc.inspect_roi(small, r) for r in rois]
+    ocr_results = []
+    ocr_rois = cmd.get('ocr_rois') or []
     callable_results = {}
     callable_hits = []
     callables = cmd.get('callables') or []
+    reader = None
+    if (callables or ocr_rois) and cmd.get('ocr', True):
+        reader = Vision()
+    if ocr_rois and reader is not None:
+        for spec in ocr_rois:
+            box = dvc.parse_roi(spec, coord=coord)
+            x1, y1, x2, y2 = box['box_720p']
+            rows = reader.words(small, x1, y1, x2, y2, float(cmd.get('ocr_min_score', 0.5)), float(cmd.get('ocr_scale', 2.0)))
+            ocr_results.append({'label': box['label'], 'box_720p': [x1, y1, x2, y2], 'words': [[s, int(x), int(y)] for s, x, y in rows]})
     if callables:
-        reader = Vision() if cmd.get('ocr', True) else None
         for spec in callables:
             res = _invoke_vision_callable(spec, small, reader)
             callable_results[spec] = _json_safe(res)
@@ -237,6 +247,7 @@ def _exec_eval_vision(cmd, bus_dir):
         'file': _rel_runtime(out_file),
         'templates': template_hits,
         'rois': roi_stats,
+        'ocr_rois': ocr_results,
         'points': points,
         'callables': callable_results,
     }
@@ -246,7 +257,8 @@ def _exec_action(cmd, bus_dir):
     import daily_vision as dv
     from actions import InputAttempt, background_input, perform
     from dev_telemetry import _annotate_dry_run
-    from screen import is_game, locate, owner, read_only, w
+    from entry import owner
+    from screen import is_game, locate, read_only, w
     from viewport import client_point
     from vision import Seen
 

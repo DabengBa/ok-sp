@@ -159,6 +159,10 @@ class EstateTest(unittest.TestCase):
         self.assertEqual(dv.estate_action(city,reader),('income',237,76))
         reader.words.return_value=[('协助',230,72)]
         self.assertEqual(dv.estate_action(city,reader),('open',1225,110))
+        # Cooldown countdown text or partial slices must never trigger income clicks.
+        for cooldown in ('04:58后可领取收益','后可领取收益','44后可领取','00:44后可领取'):
+            reader.words.return_value=[(cooldown,230,72)]
+            self.assertEqual(dv.estate_action(city,reader),('open',1225,110))
 
     def test_estate_list_start_returns_to_city_for_income(self):
         r=Mock(free=0)
@@ -212,3 +216,17 @@ class EstateTest(unittest.TestCase):
         self.assertEqual(r.menu.call_count,1)
         self.assertEqual(r.home.call_count,2)
         self.assertEqual(r.free,1)
+
+    def test_city_start_without_income_does_not_reenter_city_on_busy(self):
+        r=Mock(free=0)
+        r.reader.words.return_value=[('04:58后可领取收益',230,72)]
+        settled=draw('estate_city','estate_icon','home')
+        busy=draw('estate_title','estate_tab','home','estate_recall')
+        busy[87:111,44:72]=200
+        images=iter([settled,busy])
+        r.stable.side_effect=lambda read,*args,**kw:read(next(images))
+        Route.estate(r,'world')
+        self.assertEqual(r.menu.call_count,1)
+        self.assertEqual(r.home.call_count,1)
+        self.assertEqual([c.args[1] for c in r.send.call_args_list],[(1225,110)])
+        self.assertEqual(r.free,0)
