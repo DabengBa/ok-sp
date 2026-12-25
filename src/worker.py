@@ -265,6 +265,10 @@ class Worker(QObject):
             fresh=task_frame(layout.frame(img))
             return setup.propose(fresh)==step
         options=dict(self.cfg,prepare_combat=True,allow_covered_input=self.cfg.get('background',False))
+        if self.telemetry is not None and self.telemetry.dry_run_enabled(CLOCK()):
+            self.telemetry.on_dry_run(step.action,step.seen(),background=bool(bg),
+                                      frame_age_ms=0.0,orig_raw=small,layout=layout,now=CLOCK())
+            return True
         dispatch=background_input if bg else perform
         if refresh() and dispatch(h,step.action,step.seen(),options,valid,layout):
             self.event.emit('自动战斗 · '+step.label)
@@ -906,8 +910,9 @@ class Worker(QObject):
                                 or any(down(k) for k in (1,2,4,5,6,ord('F')))):
                             self.event.emit('旅馆 · 钩索提示或输入状态变化，改为步行')
                             continue
+                    dry_run=bool(move and self.telemetry is not None and self.telemetry.dry_run_enabled(CLOCK()))
                     debit=False
-                    if ledger is not None and move=='click':
+                    if ledger is not None and move=='click' and not dry_run:
                         if not allowed():continue
                         try:
                             hotel.checkpoint_entry(ledger,seen)
@@ -928,7 +933,13 @@ class Worker(QObject):
                                 return (Viewport.detect(img)==layout and
                                         hotel.chest.payment_visible(vision,task_frame(layout.frame(img)),fee))
                             cfg=dict(cfg,refresh=refresh_payment)
-                    sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
+                    if dry_run:
+                        self.telemetry.on_dry_run(move,seen,background=bool(bg),
+                                                  frame_age_ms=round((CLOCK()-stamp)*1000,1),
+                                                  orig_raw=orig_raw,layout=layout,now=CLOCK())
+                        sent=False
+                    else:
+                        sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
                     if nav and (sent or attempt.pressed):nav.reset()
                     if battle and move in ('guard','dodge') and not sent and not attempt.pressed:
                         # Only an input refused before the press may be retried,

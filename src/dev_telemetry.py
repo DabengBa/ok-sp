@@ -9,6 +9,9 @@ when debug flags are absent:
   deletes snap.request automatically.
 - runtime/debug.on (or OKSP_DEBUG=1): enables throttled combat_probe metrics,
   input_diag failure reasons, and ring-buffered UID-redacted keyframe snapshots.
+- runtime/dry_run.on (or OKSP_DRY_RUN=1): intercepts worker inputs before
+  dispatching to the game, logs planned actions/coordinates to events.jsonl,
+  and saves crosshair-annotated UID-redacted snapshots to runtime/debug_frames/.
 """
 import json
 import logging
@@ -24,6 +27,7 @@ import numpy as np
 from combat import ANCHORS, defense_prompt, hud_scores
 from project_paths import ROOT
 from screen import redact_preview_uid
+from viewport import client_point
 
 _TAG_RE = re.compile(r'[^A-Za-z0-9_-]+')
 
@@ -84,6 +88,7 @@ class DevTelemetry:
         self.events_path = self.runtime / 'events.jsonl'
         self.ui_path = self.runtime / 'ui-events.log'
         self.debug_flag = self.runtime / 'debug.on'
+        self.dry_run_flag = self.runtime / 'dry_run.on'
         self.snap_request = self.runtime / 'snap.request'
         self.frames_dir = self.runtime / 'debug_frames'
         self.max_events_bytes = max_events_bytes
@@ -95,6 +100,8 @@ class DevTelemetry:
         self._lock = threading.Lock()
         self._flag_checked = -1e9
         self._debug_on = False
+        self._dry_checked = -1e9
+        self._dry_run_on = False
         self._snap_checked = -1e9
         self._last_probe = -1e9
         self._last_battle = False
@@ -142,6 +149,15 @@ class DevTelemetry:
             self._debug_on = self.debug_flag.exists()
         return self._debug_on
 
+    def dry_run_enabled(self, now=None):
+        if os.environ.get('OKSP_DRY_RUN') == '1':
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._dry_checked >= self.flag_poll:
+            self._dry_checked = now
+            self._dry_run_on = self.dry_run_flag.exists()
+        return self._dry_run_on
+
     def _consume_snap_request(self, now):
         if now - self._snap_checked < self.flag_poll:
             return None
@@ -165,11 +181,13 @@ class DevTelemetry:
         self._last_snap[key] = now
         return True
 
-    def _save_frame(self, orig_raw, reason, layout, *, scores=None, prompts=None, label=''):
+    def _save_frame(self, orig_raw, reason, layout, *, scores=None, prompts=None, label='', overlay=None):
         if orig_raw is None or getattr(orig_raw, 'ndim', 0) != 3 or orig_raw.size == 0:
             return None
         pic = np.ascontiguousarray(orig_raw.copy())
         redact_preview_uid(pic)
+        if overlay is not None:
+            overlay(pic)
         ok, buf = cv2.imencode('.jpg', pic, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
         if not ok:
             return None
@@ -282,6 +300,57 @@ class DevTelemetry:
                 self._save_frame(orig_raw, f'not_sent_{move}', layout, label=label)
         except Exception as exc:
             self._warn_once('on_input failed', exc)
+
+    def on_dry_run(self, move, seen, *, background, frame_age_ms, orig_raw=None, layout=None, now=None):
+        try:
+            now = time.monotonic() if now is None else now
+            label = str(getattr(seen, 'label', '') or '')
+            raw_pt = getattr(seen, 'point', ()) or ()
+            pt = [int(raw_pt[0]), int(raw_pt[1])] if len(raw_pt) == 2 else None
+            cxy = None
+            if pt is not None and (layout is not None or orig_raw is not None):
+                shape = layout if layout is not None else orig_raw.shape
+                try:
+                    cx, cy = client_point(shape, tuple(pt))
+                    cxy = [int(cx), int(cy)]
+                except Exception:
+                    cxy = None
+            self._emit_extra(
+                'dry_run',
+                move=str(move),
+                label=label,
+                point=pt,
+                client_point=cxy,
+                background=bool(background),
+                frame_age_ms=frame_age_ms,
+                layout=getattr(layout, 'label', ''),
+            )
+            snap_key = f'dry:{move}:{label}'
+            if orig_raw is not None and self._can_snap(snap_key, now, 0.6):
+                def _draw(pic):
+                    _annotate_dry_run(pic, move, label, pt=pt, client_xy=cxy)
+                self._save_frame(orig_raw, f'dry_{move}', layout, label=label, overlay=_draw)
+        except Exception as exc:
+            self._warn_once('on_dry_run failed', exc)
+
+
+def _annotate_dry_run(pic, move, label, *, pt=None, client_xy=None):
+    h, w = pic.shape[:2]
+    banner = f'DRY-RUN | {move}'
+    if pt is not None:
+        banner += f' @2560({pt[0]},{pt[1]})'
+    if client_xy is not None:
+        banner += f' -> px({client_xy[0]},{client_xy[1]})'
+    cv2.rectangle(pic, (8, 8), (min(w - 8, 8 + max(260, len(banner) * 10)), 38), (20, 20, 20), -1)
+    cv2.rectangle(pic, (8, 8), (min(w - 8, 8 + max(260, len(banner) * 10)), 38), (0, 215, 255), 1)
+    cv2.putText(pic, banner, (16, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 235, 255), 1, cv2.LINE_AA)
+    if client_xy is not None:
+        px = max(0, min(w - 1, int(client_xy[0])))
+        py = max(0, min(h - 1, int(client_xy[1])))
+        cv2.circle(pic, (px, py), 14, (0, 0, 255), 2, cv2.LINE_AA)
+        cv2.line(pic, (max(0, px - 22), py), (min(w - 1, px + 22), py), (0, 235, 255), 2)
+        cv2.line(pic, (px, max(0, py - 22)), (px, min(h - 1, py + 22)), (0, 235, 255), 2)
+        cv2.circle(pic, (px, py), 3, (0, 255, 0), -1)
 
 
 def install(worker, runtime_dir=None):

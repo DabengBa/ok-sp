@@ -152,6 +152,41 @@ class DevTelemetryTests(unittest.TestCase):
         self.assertEqual(res2['hit'], 'guard')
         self.assertTrue(res2['bottom'])
 
+    def test_dry_run_flag_logs_planned_action_and_saves_annotated_snapshot(self):
+        tel = DevTelemetry(self.runtime, flag_poll=0.0)
+        self.assertFalse(tel.dry_run_enabled(now=1.0))
+
+        (self.runtime / 'dry_run.on').write_text('', encoding='utf-8')
+        self.assertTrue(tel.dry_run_enabled(now=2.0))
+
+        raw = np.full((720, 1280, 3), 60, np.uint8)
+        raw[680:715, 10:120] = 250  # UID strip should be redacted without mutating raw
+        before = raw.copy()
+        from viewport import Viewport
+        layout = Viewport(720, 1280)
+        seen = SimpleNamespace(label='每日 · 领取奖励', point=(1280, 720))
+
+        tel.on_dry_run('click', seen, background=True, frame_age_ms=8.5,
+                       orig_raw=raw, layout=layout, now=2.1)
+        # Immediate repeat within 0.6s cooldown still emits event, but throttles snapshot
+        tel.on_dry_run('click', seen, background=True, frame_age_ms=9.0,
+                       orig_raw=raw, layout=layout, now=2.3)
+
+        self.assertTrue(np.array_equal(raw, before))
+        events = self._read_events()
+        dry_events = [e for e in events if e['kind'] == 'dry_run']
+        snaps = [e for e in events if e['kind'] == 'snapshot']
+        self.assertEqual(len(dry_events), 2)
+        self.assertEqual(dry_events[0]['move'], 'click')
+        self.assertEqual(dry_events[0]['point'], [1280, 720])
+        self.assertEqual(dry_events[0]['client_point'], [640, 360])
+        self.assertEqual(len(snaps), 1)
+        self.assertEqual(snaps[0]['reason'], 'dry_click')
+        saved = cv2.imread(str(self.runtime / snaps[0]['file']))
+        self.assertIsNotNone(saved)
+        # Crosshair center at (640, 360) should be drawn bright green
+        self.assertGreater(int(saved[360, 640, 1]), 180)
+
 
 if __name__ == '__main__':
     unittest.main()
