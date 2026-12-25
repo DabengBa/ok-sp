@@ -566,9 +566,16 @@ class Route:
         self.free=0
         self.follow_pin=False
         self.at_detail=False
-        self.note=job.progress.emit
+        self.telemetry=getattr(job,'telemetry',None)
+        self.last_raw=None
+        self.last_note=''
+        self.note=self._emit_note
         self.shape=None
         self.stamp=0
+
+    def _emit_note(self,msg):
+        self.last_note=str(msg)
+        self.job.progress.emit(msg)
 
     def valid(self,allow_background=None):
         if allow_background is None:allow_background=self.plan.background
@@ -611,7 +618,10 @@ class Route:
                 self.attack.release()
                 self.epoch+=1
             self.shape=layout
+            self.last_raw=raw
             self.defense_band=defense_strip(raw,layout)
+            if self.telemetry is not None:
+                self.telemetry.on_daily_frame(raw,layout,self.stamp)
             img=task_frame(layout.frame(raw))
             if self.valid(allow_background):return img
             self.wait_focus(allow_background)
@@ -646,6 +656,8 @@ class Route:
                 return value
             previous=key
             self.wait(.13)
+        if self.telemetry is not None and self.telemetry.daily_trace_enabled(clock()):
+            self.telemetry.on_daily_error(reason,label=self.last_note,orig_raw=self.last_raw,layout=self.shape,now=clock())
         raise RuntimeError(reason)
 
     def page(self,*names,timeout=9,starting=False):
@@ -700,6 +712,15 @@ class Route:
             # Recheck the age of the decision after waiting for an idle cursor.
             cfg.update(daily_button=True,stay_click=True,
                        refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<1.1)
+        if self.telemetry is not None:
+            dry_run=self.telemetry.dry_run_enabled(clock())
+            if dry_run or self.telemetry.daily_trace_enabled(clock()):
+                self.telemetry.on_daily_step('send',move,point=seen.point,label=self.last_note,
+                                             background=bool(bg),dry_run=dry_run,
+                                             orig_raw=self.last_raw,layout=self.shape,now=clock())
+            if dry_run:
+                if delay:self.wait(delay)
+                return
         dispatch=background_input if bg else perform
         if nav_check:
             scrolling=move in ('scroll_down','scroll_up')

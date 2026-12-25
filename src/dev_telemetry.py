@@ -89,11 +89,14 @@ class DevTelemetry:
         self.ui_path = self.runtime / 'ui-events.log'
         self.debug_flag = self.runtime / 'debug.on'
         self.dry_run_flag = self.runtime / 'dry_run.on'
+        self.daily_trace_flag = self.runtime / 'daily_trace.on'
         self.snap_request = self.runtime / 'snap.request'
         self.frames_dir = self.runtime / 'debug_frames'
+        self.daily_frames_dir = self.runtime / 'daily_trace'
         self.max_events_bytes = max_events_bytes
         self.max_ui_bytes = max_ui_bytes
         self.max_frames = max_frames
+        self.max_daily_frames = 120
         self.probe_interval = probe_interval
         self.idle_probe_interval = idle_probe_interval
         self.flag_poll = flag_poll
@@ -102,6 +105,8 @@ class DevTelemetry:
         self._debug_on = False
         self._dry_checked = -1e9
         self._dry_run_on = False
+        self._daily_checked = -1e9
+        self._daily_trace_on = False
         self._snap_checked = -1e9
         self._last_probe = -1e9
         self._last_battle = False
@@ -109,6 +114,7 @@ class DevTelemetry:
         self._last_near = False
         self._last_snap = {}
         self._frame_seq = 0
+        self._daily_seq = 0
         self._warned = False
 
     def _warn_once(self, msg, exc):
@@ -157,6 +163,15 @@ class DevTelemetry:
             self._dry_checked = now
             self._dry_run_on = self.dry_run_flag.exists()
         return self._dry_run_on
+
+    def daily_trace_enabled(self, now=None):
+        if os.environ.get('OKSP_DAILY_TRACE') == '1':
+            return True
+        now = time.monotonic() if now is None else now
+        if now - self._daily_checked >= self.flag_poll:
+            self._daily_checked = now
+            self._daily_trace_on = self.daily_trace_flag.exists()
+        return self._daily_trace_on or self.debug_enabled(now) or self.dry_run_enabled(now)
 
     def _consume_snap_request(self, now):
         if now - self._snap_checked < self.flag_poll:
@@ -333,10 +348,110 @@ class DevTelemetry:
         except Exception as exc:
             self._warn_once('on_dry_run failed', exc)
 
+    def _save_daily_frame(self, orig_raw, tag, layout, *, overlay=None):
+        if orig_raw is None or getattr(orig_raw, 'ndim', 0) != 3 or orig_raw.size == 0:
+            return None
+        pic = np.ascontiguousarray(orig_raw.copy())
+        redact_preview_uid(pic)
+        if overlay is not None:
+            overlay(pic)
+        ok, buf = cv2.imencode('.jpg', pic, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        if not ok:
+            return None
+        clean_tag = _sanitize_tag(tag, 'step')
+        stamp = time.strftime('%H%M%S')
+        ms = int((time.time() % 1) * 1000)
+        with self._lock:
+            self._daily_seq += 1
+            seq = self._daily_seq
+            filename = f'{seq:04d}-{stamp}_{ms:03d}-{clean_tag}.jpg'
+            try:
+                self.daily_frames_dir.mkdir(parents=True, exist_ok=True)
+                target = self.daily_frames_dir / filename
+                tmp = target.with_suffix('.jpg.tmp')
+                tmp.write_bytes(buf.tobytes())
+                os.replace(tmp, target)
+                files = sorted(self.daily_frames_dir.glob('*.jpg'))
+                for stale in files[:-self.max_daily_frames]:
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+            except OSError as exc:
+                self._warn_once('save daily trace frame failed', exc)
+                return None
+        return f'daily_trace/{filename}'
 
-def _annotate_dry_run(pic, move, label, *, pt=None, client_xy=None):
+    def on_daily_frame(self, orig_raw, layout, now=None):
+        try:
+            now = time.monotonic() if now is None else now
+            manual_tag = self._consume_snap_request(now)
+            if manual_tag:
+                self._save_frame(orig_raw, manual_tag, layout, label='daily')
+        except Exception as exc:
+            self._warn_once('on_daily_frame failed', exc)
+
+    def on_daily_step(self, phase, move, point=(), *, label='', background=False,
+                      dry_run=False, orig_raw=None, layout=None, now=None):
+        try:
+            now = time.monotonic() if now is None else now
+            pt = [int(point[0]), int(point[1])] if len(point) == 2 else None
+            cxy = None
+            if pt is not None and (layout is not None or orig_raw is not None):
+                shape = layout if layout is not None else orig_raw.shape
+                try:
+                    cx, cy = client_point(shape, tuple(pt))
+                    cxy = [int(cx), int(cy)]
+                except Exception:
+                    cxy = None
+            step_num = self._daily_seq + 1
+            rel = None
+            if orig_raw is not None:
+                prefix = 'DRY-RUN' if dry_run else f'STEP {step_num:03d}'
+                def _draw(pic):
+                    _annotate_dry_run(pic, f'{phase}:{move}', label, pt=pt, client_xy=cxy, prefix=prefix)
+                rel = self._save_daily_frame(orig_raw, f'{phase}_{move}', layout, overlay=_draw)
+            self._emit_extra(
+                'daily_step',
+                step=step_num,
+                phase=str(phase),
+                move=str(move),
+                label=str(label or ''),
+                point=pt,
+                client_point=cxy,
+                background=bool(background),
+                dry_run=bool(dry_run),
+                layout=getattr(layout, 'label', ''),
+                file=rel,
+            )
+            return rel
+        except Exception as exc:
+            self._warn_once('on_daily_step failed', exc)
+            return None
+
+    def on_daily_error(self, reason, *, label='', orig_raw=None, layout=None, now=None):
+        try:
+            rel = None
+            if orig_raw is not None:
+                def _draw(pic):
+                    _annotate_dry_run(pic, 'ERROR', str(reason or label), prefix='DAILY-ERR')
+                rel = self._save_daily_frame(orig_raw, 'error', layout, overlay=_draw)
+            self._emit_extra(
+                'daily_error',
+                reason=str(reason or ''),
+                label=str(label or ''),
+                layout=getattr(layout, 'label', ''),
+                file=rel,
+            )
+            return rel
+        except Exception as exc:
+            self._warn_once('on_daily_error failed', exc)
+            return None
+
+
+def _annotate_dry_run(pic, move, label, *, pt=None, client_xy=None, prefix='DRY-RUN'):
     h, w = pic.shape[:2]
-    banner = f'DRY-RUN | {move}'
+    banner = f'{prefix} | {move}'
     if pt is not None:
         banner += f' @2560({pt[0]},{pt[1]})'
     if client_xy is not None:

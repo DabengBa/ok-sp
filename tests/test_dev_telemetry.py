@@ -187,6 +187,25 @@ class DevTelemetryTests(unittest.TestCase):
         # Crosshair center at (640, 360) should be drawn bright green
         self.assertGreater(int(saved[360, 640, 1]), 180)
 
+    def test_daily_trace_saves_every_step_and_error_frame(self):
+        from viewport import Viewport
+        tel = DevTelemetry(self.runtime, flag_poll=0.0)
+        self.assertFalse(tel.daily_trace_enabled(now=1.0))
+        (self.runtime / 'daily_trace.on').write_text('', encoding='utf-8')
+        self.assertTrue(tel.daily_trace_enabled(now=2.0))
+
+        raw = np.full((720, 1280, 3), 40, np.uint8)
+        layout = Viewport(720, 1280)
+        f1 = tel.on_daily_step('send', 'click', point=(1000, 600), label='一键派遣 · 检查协助总览',
+                               background=True, orig_raw=raw, layout=layout, now=2.1)
+        f2 = tel.on_daily_error('一键派遣 · 未确认协助画面', label='一键派遣 · 检查协助总览',
+                                orig_raw=raw, layout=layout, now=2.2)
+        self.assertTrue((self.runtime / f1).is_file())
+        self.assertTrue((self.runtime / f2).is_file())
+        events = self._read_events()
+        self.assertEqual([e['kind'] for e in events], ['daily_step', 'daily_error'])
+        self.assertEqual(events[0]['client_point'], [500, 300])
+
 
 if __name__ == '__main__':
     unittest.main()

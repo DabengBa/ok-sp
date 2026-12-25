@@ -106,6 +106,7 @@ class Panel(Shell):
             import dev_telemetry
             self.telemetry=dev_telemetry.install(self.worker,RUNTIME)
         self.daily=Daily()
+        self.daily.telemetry=self.telemetry
         self.entering=False
         self.coffee=Coffee()
         self.brewing=False
