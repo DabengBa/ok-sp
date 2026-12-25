@@ -24,8 +24,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 SRC_DIR = Path(__file__).resolve().parent
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+REPO_DIR = SRC_DIR.parent
+for _p in (str(REPO_DIR), str(SRC_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import cv2
 import numpy as np
