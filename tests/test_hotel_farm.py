@@ -214,3 +214,47 @@ class SingleRoomFarmStateTests(TestCase):
             self.assertEqual(hotel.farm.phase, '')
             route_cls.assert_called_once()
             route_cls.return_value.observe.assert_called_once()
+
+    def test_worker_dispatches_farm_esc_after_slow_ocr_frame(self):
+        from worker import Worker
+        pic = np.zeros((720, 1280, 3), np.uint8)
+        clock = iter([1.0, 1.6, 1.6, 1.6, 1.6, 1.6])
+        worker = Worker()
+        worker.configure(dict(DEFAULTS, hotel=True, hotel_start=True, hotel_route=True,
+                              hotel_single_room=True, hotel_single_room_runs=2,
+                              background=False), True)
+        from vision import Seen
+        seen_esc = Seen('希尔伯特旅馆 · 单间速刷 0/2 · 打开暂停菜单', 'menu')
+        ticks = iter([False, True])
+        real_hotel = Hotel()
+        real_hotel.farm.last = ('esc', (0, 0))
+        real_hotel.stage = 'doors'
+        with (
+            patch('worker.CLOCK', side_effect=lambda: next(clock, 1.6)),
+            patch('worker.Capture') as cam, patch('worker.Vision'), patch('worker.w') as win,
+            patch('worker.is_game', return_value=True), patch('worker.locate', return_value=1),
+            patch('worker.read_only', return_value=False), patch('worker.perform', return_value=True) as fg,
+            patch('worker.background_input'), patch('worker.Guard.observe', return_value=None),
+            patch('worker.verified_this_run', return_value=True),
+            patch.object(worker.exit, 'wait', side_effect=lambda _: next(ticks, True)),
+            patch('worker.Hotel', return_value=real_hotel),
+            patch.object(real_hotel, 'observe', return_value=seen_esc),
+            patch.object(real_hotel, 'record'),
+        ):
+            win.GetForegroundWindow.return_value = 1
+            win.IsIconic.return_value = False
+            cam.return_value.grab.return_value = pic
+            worker.loop()
+            fg.assert_called_once()
+            self.assertEqual(fg.call_args.args[1], 'menu')
+
+    def test_hotel_pause_allowlists_farm_esc_only_when_enabled(self):
+        from actions import hotel_pause
+        from hotel_farm import FARM_PAUSE_LABEL
+        from vision import Seen
+        seen = Seen(FARM_PAUSE_LABEL, 'menu')
+        base = dict(DEFAULTS, hotel=True, hotel_start=True, hotel_route=True)
+        self.assertFalse(hotel_pause('menu', seen, base))
+        self.assertTrue(hotel_pause('menu', seen, dict(base, hotel_single_room=True)))
+        self.assertFalse(hotel_pause('click', seen, dict(base, hotel_single_room=True)))
+        self.assertFalse(hotel_pause('menu', Seen('希尔伯特旅馆 · 其他', 'menu'), dict(base, hotel_single_room=True)))

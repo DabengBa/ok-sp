@@ -7,6 +7,7 @@ from vision import Seen
 PAUSE_EXIT_DEADLINE = 20.
 DIALOG_DEADLINE = 20.
 LOAD_DEADLINE = 30.
+FARM_PAUSE_LABEL = PREFIX + '单间速刷 · 打开暂停菜单'
 PROGRESS_RE = re.compile(r'[1-9][0-9]?/(?:8|12)')
 
 
@@ -110,7 +111,7 @@ class SingleRoomFarm:
         if self.last is None or self.last[0] != 'esc':
             self.last = ('esc', (0, 0))
             return Seen(PREFIX + f'单间速刷 {self.completed}/{self.target} · 准备打开暂停菜单')
-        return Seen(PREFIX + f'单间速刷 {self.completed}/{self.target} · 打开暂停菜单', 'menu')
+        return Seen(FARM_PAUSE_LABEL, 'menu')
 
     def record(self, now):
         if not self.last:

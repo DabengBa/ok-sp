@@ -811,7 +811,7 @@ class Hotel:
             return Seen(PREFIX+'需要至少 1280 × 720 的游戏窗口')
         # Keep the first navigation observation until its matching frame.
         navigating=(not battle and not self.recovery.phase and
-                    (self.stage in ('doors','shop_exit') or
+                    (bool(self.farm.phase) or self.stage in ('doors','shop_exit') or
                      (not self.stage and self.entry.target and self.entry.target[0] in ENTRY)))
         if now-self.last_frame>(NAV_RECHECK_MAX if navigating else 1.25):
             self.interrupt(slow_frame=True)

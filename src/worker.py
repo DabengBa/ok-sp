@@ -818,8 +818,9 @@ class Worker(QObject):
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
+                        farm_action=bool(hotel.farm.phase or (seen.action=='menu' and hotel.farm.last and hotel.farm.last[0]=='esc'))
                         recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
-                        limit=battle_limit if battle else .8 if recovering else HOTEL_ACTION_TTL
+                        limit=battle_limit if battle else (2.0 if farm_action else .8 if recovering else HOTEL_ACTION_TTL)
                         fresh=bool(card_move) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if seen.action and not fresh:
