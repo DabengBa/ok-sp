@@ -547,7 +547,7 @@ def checkout_portal(img):
           if y<210 and h>=200 and .25*h<w<.92*h and area>.09*w*h and 5<x and x+w<1275]
     if near:return near
     far=[(int(x+w//2),int(y+h//2)) for x,y,w,h,area in boxes
-         if 120<=y<=300 and 40<=h<200 and .25*h<w<.65*h and area>.45*w*h and 40<x and x+w<1240]
+         if 120<=y<=340 and 40<=h<200 and .25*h<w<.65*h and area>.45*w*h and 40<x and x+w<1240]
     return far if len(far)==1 else []
 
 
@@ -564,6 +564,7 @@ class Checkout:
         self.scan_view=None
         self.scan_steps=self.still_scans=0
         self.scanned=False
+        self.unstuck=''
         self.background=False
         self.no_yaw=False
         self.until=0.
@@ -600,6 +601,16 @@ class Checkout:
             self.scanned=key=='scan'
         elif key=='widen':
             self.scan_steps+=1
+            self.scan_view=None
+            self.scanned=False
+        elif key=='unstuck_esc':
+            self.unstuck='click'
+            self.until=now+.8
+        elif key=='unstuck_go':
+            self.unstuck='wait'
+            self.until=now+4.5
+            self.scan_steps=0
+            self.still_scans=0
             self.scan_view=None
             self.scanned=False
         else:
@@ -643,7 +654,10 @@ class Checkout:
                 self.scanned=False
                 self.scan_view=view
                 if self.still_scans>=2 or self.no_yaw:
-                    if self.scan_steps>=14:return self.stop('未找到退房门，请手动对准')
+                    if self.scan_steps>=14:
+                        if self.background and not self.unstuck:
+                            return self.confirm('unstuck_esc','重置位置寻找退房门','menu',(640,360))
+                        return self.stop('未找到退房门，请手动对准')
                     move='back' if self.scan_steps<6 else 'left'
                     return self.confirm('widen','后退寻找退房门' if move=='back' else '侧移寻找退房门',
                                         move,(640,360))
@@ -673,6 +687,16 @@ class Checkout:
         from daily_vision import navigation
         if now>=self.deadline:return self.stop('未确认退房进度，请手动检查')
         if now<self.until or v is None:return Seen(PREFIX+'等待退房画面更新')
+        if self.unstuck=='wait':
+            self.unstuck='done'
+        if self.phase=='finish' and self.unstuck=='click':
+            btn=v.words(img,1100,620,1270,690,.75,2)
+            if any(t=='脱离卡死' and abs(x-1185)<55 and abs(y-656)<22 for t,x,y in btn):
+                return self.confirm('unstuck_go','脱离卡死重置视角','click',(1185,656))
+            if stage=='finish':
+                self.unstuck='done'
+            else:
+                return Seen(PREFIX+'等待暂停菜单打开')
         if self.phase=='finish' and stage=='finish':return self.approach(v,img)
         if self.phase!='return' and (self.phase=='result' or stage=='result'):
             buttons=v.words(img,440,630,865,690,.75,2)

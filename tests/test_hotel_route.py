@@ -2120,6 +2120,41 @@ class HotelReturn(unittest.TestCase):
         self.confirmed('walk')
         self.assertEqual(self.hotel.chest.spent,0)
 
+    def test_checkout_static_camera_tries_one_unstuck_reset_before_stopping(self):
+        self.hotel.route.background=True
+        self.confirmed('')
+        self.words[0]=[('住宿激励',544,135)]
+        self.confirmed('turn_left')
+        self.confirmed('turn_left')
+        for _ in range(6):self.confirmed('back')
+        for _ in range(8):self.confirmed('left')
+        self.confirmed('menu')
+        self.now+=.9
+        self.words[1100]=[('脱离卡死',1185,656)]
+        self.confirmed('click','',(2370,1312))
+        self.now+=4.6
+        self.words[0].append(('退房离店',527,196))
+        self.confirmed('walk')
+        self.assertEqual(self.hotel.checkout.unstuck,'done')
+
+    def test_checkout_static_camera_stops_after_unstuck_if_still_missing(self):
+        self.hotel.route.background=True
+        self.confirmed('')
+        self.hotel.checkout.unstuck='done'
+        self.hotel.checkout.no_yaw=True
+        self.hotel.route.bg_no_yaw=True
+        self.hotel.checkout.scan_steps=14
+        self.words[0]=[('住宿激励',544,135)]
+        step=self.confirmed('')
+        self.assertTrue(self.hotel.checkout.halted)
+        self.assertIn('未找到退房门',step.label)
+
+    def test_checkout_portal_detects_spawn_reset_far_box(self):
+        from hotel import checkout_portal
+        img=np.zeros((720,1280,3),np.uint8)
+        img[319:389,546:580]=(210,150,120)
+        self.assertEqual(checkout_portal(img),[(563,354)])
+
     def test_checkout_approaches_instead_of_reversing_strafe(self):
         self.hotel.route.background=True
         self.confirmed('')
