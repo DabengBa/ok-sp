@@ -840,6 +840,29 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
         if plays>1 and stamps:
             line=_seal_finish(cards,rules,needed,plays,stamps)
             if line:return line
+            # When out of discards and behind pace, spend a seal that unlocks a
+            # major score jump instead of dying later with unused seals in hand.
+            if not discards and play.score*plays<needed:
+                floor=max(int(play.score*1.4),needed//plays)
+                boosts=[]
+                for item,suit in (('rose','R'),('moon','Y')):
+                    if item not in stamps:continue
+                    turn=transmute(cards,rules,floor,suit)
+                    if turn:boosts.append((item,turn))
+                if not rules.marks:
+                    for item,n in (('quill',2),('gift',1)):
+                        if item not in stamps:continue
+                        best_mark=None
+                        for idx in combinations(range(len(cards)),n):
+                            stamped=replace(rules,marks={mark_key(cards,i):item for i in idx})
+                            turn=best(cards,stamped)
+                            if turn.score>=floor and set(idx)<=set(turn.picks):
+                                if best_mark is None or turn.score>best_mark[0]:
+                                    best_mark=(turn.score,idx)
+                        if best_mark:
+                            boosts.append((item,Choice('印记',best_mark[1],best_mark[0],'保底提分用印章')))
+                if boosts:
+                    return max(boosts,key=lambda opt:opt[1].score)
         return '',_forecast(cards,rules,moves,needed,plays,discards,seen,
                             _flush_draws(cards,rules,seen),full=True,
                             save_clues=save_clues,highscore=True,margin=margin,progress=progress)

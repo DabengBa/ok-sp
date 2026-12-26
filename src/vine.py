@@ -525,7 +525,7 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
             '加冕':50,'公信之冠':46,'安可':42,'最后一战':40,'同盟':38,
             '顺与从':34,'同谋':34,'金月之冠':33,'同乐之冠':26,'储君之冠':25,
             '节俭':24,'首秀':24,'上流阶层':24,'血亲之冠':22,'偶合之冠':20,
-            '偶数至上':20,'双射之冠':18,'饱和集':16,'奇数至上':14,
+            '偶数至上':20,'双射之冠':18,'饱和集':16,'奇数至上':10,
             '流淌之冠':12,'长风之冠':10,'霜雪之冠':8,'血蔷之冠':8,
             '双子之冠':8,'孪生之冠':8,'默契之冠':8,'三位之冠':8,
             '承继之冠':8,'众者之冠':8,'镜中之冠':8,'节律之冠':8,
@@ -533,6 +533,8 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
         if '同盟' in held or hero==6:
             weights['同乐之冠']=42
             weights['血亲之冠']=34
+            for pair_card in ('双射之冠','双子之冠','孪生之冠','默契之冠','镜中之冠'):
+                weights[pair_card]=min(weights[pair_card],8)
         if '同乐之冠' in held or '血亲之冠' in held:
             weights['同盟']=44
         if '加冕' in held and hero!=3:
@@ -558,18 +560,29 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
             weights['节俭']=32
             weights['储君之冠']=28
         if hero==3:
-            weights['顺与从']=44
+            # 劳伦 has no J/Q/K; focus on true late-game carries instead of weak pair fillers.
+            weights['公信之冠']=52
+            weights['最后一战']=46
+            weights['顺与从']=46
+            weights['同盟']=44
+            weights['同乐之冠']=max(weights['同乐之冠'],32)
+            weights['同谋']=40
+            weights['金月之冠']=38
             weights['偶数至上']=32
             weights['偶合之冠']=32
-            weights['双射之冠']=28
-            weights['双子之冠']=22
-            weights['孪生之冠']=22
+            for weak_pair in ('双子之冠','孪生之冠','默契之冠'):
+                weights[weak_pair]=6
         for trap in HIGHSCORE_TRAPS:
             weights.pop(trap,None)
     weights=apply_role_weights(weights,hero)
     if strategy=='highscore':
         for trap in HIGHSCORE_TRAPS:
             weights.pop(trap,None)
+        if hero==3:
+            # Keep role_policy pair boosts from letting weak fillers clog late slots.
+            for weak_pair in ('双子之冠','孪生之冠','默契之冠','奇数至上'):
+                if weak_pair in weights:
+                    weights[weak_pair]=min(weights[weak_pair],14)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
     route=route_lagers(played)
     policy=role_policy(hero)
@@ -585,11 +598,12 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
         # Slot discipline: early slots accept solid tempo cards; once most slots
         # are filled, reserve remaining slots for high-impact scalers/synergies.
         if hero==5:
-            min_w=32 if len(held)>=2 else 24
+            min_w=32 if len(held)>=2 else 28
         else:
             min_w=28 if len(held)>=4 else 22 if len(held)>=3 else 16
         s_tier=[name for name in priority if weights[name]>=32]
         a_tier=[name for name in priority if min_w<=weights[name]<32]
+        lagers=tuple(n for n in lagers if n!='孤独拉格')
         if '同盟' in held or '同乐之冠' in held or hero in (5,6):
             lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
         if '顺与从' in held or '流淌之冠' in held:

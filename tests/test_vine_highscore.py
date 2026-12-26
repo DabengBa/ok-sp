@@ -132,6 +132,19 @@ class ShoppingTest(TestCase):
         self.assertEqual(act.name,'弃牌')
         self.assertNotIn(0,act.picks)
         self.assertNotIn(1,act.picks)
+    def test_lauren_skips_weak_pair_fillers_and_single_lager(self):
+        from vine import shop_order
+        from collections import Counter
+        order=shop_order('highscore',Counter({'散证':5}),{'同盟'},hero=3)
+        for weak in ('双子之冠','孪生之冠','默契之冠','孤独拉格'):
+            self.assertNotIn(weak,order)
+    def test_uses_seal_when_out_of_discards_and_behind_pace(self):
+        # 2 plays left, 0 discards, best hand is far below half the target, but rose unlocks a flush.
+        cards='AR KR QR 9B 7G 5B 4G 2B'.split()
+        key,act=plan(cards,Rules(levels={'同族':(150,16)},informants=('flush_mult',)),
+                     8000,2,0,('rose',),strategy='highscore')
+        self.assertEqual(key,'rose')
+        self.assertEqual(act.name,'转色')
 
 class SealPlanTest(TestCase):
     def test_confirmed_two_hands(self):
