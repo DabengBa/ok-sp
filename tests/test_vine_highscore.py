@@ -102,6 +102,36 @@ class ShoppingTest(TestCase):
         for core,upgrade in [('顺与从','五月拉格'),('同盟','同心拉格')]:
             order=shop_order('highscore',Counter({'双发':5,'成对':3}),{core})
             self.assertLess(order.index(upgrade),order.index('琥珀拉格'))
+    def test_traps_excluded_and_slot_discipline(self):
+        from vine import shop_order,highscore_core_items
+        from collections import Counter
+        for owned in (set(),{'同盟'},{'加冕','安可','同谋','金月之冠'}):
+            order=shop_order('highscore',Counter(),owned)
+            for trap in ('二进之冠','穷途之冠','孤行之冠'):
+                self.assertNotIn(trap,order)
+        # When 4+ slots are already filled, low-impact fillers should not clog remaining slots.
+        late_order=shop_order('highscore',Counter(),{'同盟','同谋','金月之冠','节俭'})
+        self.assertNotIn('饱和集',late_order)
+        self.assertIn('加冕',late_order)
+        self.assertIn('同乐之冠',late_order)
+        # Core reroll list must include synergy payoffs so 同乐之冠 is not rerolled away under 同盟.
+        core=highscore_core_items({'同盟'},shop_order('highscore',Counter(),{'同盟'}),cap=6)
+        self.assertIn('同乐之冠',core)
+        self.assertIn('加冕',core)
+    def test_trust_values_all_lagers(self):
+        from vine import shop_order,LAGERS
+        from collections import Counter
+        order=shop_order('highscore',Counter(),{'公信之冠'})
+        for lager in LAGERS.values():
+            self.assertIn(lager,order)
+    def test_coronation_keeps_king_and_queen_on_redraw(self):
+        # With 加冕 + 安可 at a high target, redraw should preserve K/Q instead of discarding them.
+        cards='KR QY 8B 7B 6B 5G 4G 2R'.split()
+        _,act=plan(cards,Rules(discards=2,informants=('coronation','encore')),
+                   20000,2,2,strategy='highscore')
+        self.assertEqual(act.name,'弃牌')
+        self.assertNotIn(0,act.picks)
+        self.assertNotIn(1,act.picks)
 
 class SealPlanTest(TestCase):
     def test_confirmed_two_hands(self):
