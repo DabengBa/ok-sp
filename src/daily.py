@@ -1048,7 +1048,11 @@ class Route:
                     self.note('万能事务入口无响应，跳过本轮咖啡补活跃，未消耗空闲行程')
                     self.takeover('city_activity')
                     continue
-                if self.page('world','cafe_exit',timeout=20,starting=True)=='cafe_exit':
+                stage=self.page('world','cafe_exit','cafe_menu',timeout=20,starting=True)
+                if stage=='cafe_menu':
+                    self.click(1230,42)
+                    stage=self.page('world','cafe_exit',timeout=20,starting=True)
+                if stage=='cafe_exit':
                     self.click(754,427)
                     self.page('world',timeout=60)
                 continue

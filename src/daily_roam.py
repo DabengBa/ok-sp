@@ -288,7 +288,7 @@ def run_coffee(route):
         stage,frame=task.wait({'daily','peak','world'},15,'咖啡结算后未确认营业菜单')
         if stage!='world':
             if screen_name(gray720(frame))!=stage:raise RuntimeError('营业菜单状态变化')
-            click720(bridge,1230,42)
+            click720(bridge,1230,42,entry_check=lambda f:screen_name(gray720(f))==stage)
         return task.spent
     finally:
         core.esc_pressed=old_stop

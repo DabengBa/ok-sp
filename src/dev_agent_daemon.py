@@ -352,13 +352,15 @@ def _exec_action(cmd, bus_dir):
     bg = bool(cmd.get('background', w.GetForegroundWindow() != h))
     ident = owner(h)
     attempt = InputAttempt()
+    coffee_click = bool(cmd.get('coffee_click', False))
     cfg = dict(
         prepare_combat=True,
         daily_nav=True,
-        daily_button=bool(bg and move == 'click'),
+        daily_button=bool(bg and move == 'click' and not coffee_click),
         stay_click=bool(bg and move == 'click'),
+        coffee_click=coffee_click,
         background=bg,
-        cursor_sync=bool(cmd.get('cursor_sync', False)),
+        cursor_sync=bool(cmd.get('cursor_sync', True)),
         mouse_guard=bool(cmd.get('mouse_guard', True)),
         allow_covered_input=bg,
         attempt=attempt,
