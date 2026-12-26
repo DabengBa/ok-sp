@@ -639,6 +639,14 @@ class Route:
             self.wait(.35)
             self.note('已回到游戏 · 重新识别')
 
+    @staticmethod
+    def _stable_same(a,b):
+        if a==b:return True
+        if (isinstance(a,tuple) and isinstance(b,tuple) and len(a)==2 and len(b)==2
+                and all(isinstance(v,(int,float)) and not isinstance(v,bool) for v in a+b)):
+            return max(abs(a[0]-b[0]),abs(a[1]-b[1]))<=4
+        return False
+
     def stable(self,read,reason,timeout=7):
         # Independent captures, including a new OCR reading before a debit.
         previous=None
@@ -650,14 +658,19 @@ class Route:
                 previous=None
                 epoch=self.epoch
                 end=clock()+timeout
+            read_start=clock()
             value=read(img)
+            read_elapsed=max(0.,clock()-read_start)
             key=(value,self.shape,self.epoch)
-            if value is not None and key==previous and self.valid() and clock()-self.stamp<1.1:
+            same=(previous is not None and key[1:]==previous[1:] and self._stable_same(value,previous[0]))
+            if value is not None and same and self.valid() and clock()-self.stamp<max(1.1,read_elapsed+.6):
+                self.last_read_elapsed=read_elapsed
                 return value
             previous=key
             self.wait(.13)
-        if self.telemetry is not None:
-            self.telemetry.on_daily_error(reason,label=self.last_note,orig_raw=self.last_raw,layout=self.shape,now=clock())
+        tel=getattr(self,'telemetry',None)
+        if tel is not None:
+            tel.on_daily_error(reason,label=getattr(self,'last_note',''),orig_raw=getattr(self,'last_raw',None),layout=getattr(self,'shape',None),now=clock())
         err=RuntimeError(reason)
         err._evidence_saved=True
         raise err
@@ -713,13 +726,15 @@ class Route:
             # A short inactive-window press can be silently ignored by UMG.
             # Recheck the age of the decision after waiting for an idle cursor.
             cfg.update(daily_button=True,stay_click=True,
-                       refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<1.1)
-        if self.telemetry is not None:
-            dry_run=self.telemetry.dry_run_enabled(clock())
-            if dry_run or self.telemetry.daily_trace_enabled(clock()):
-                self.telemetry.on_daily_step('send',move,point=seen.point,label=self.last_note,
-                                             background=bool(bg),dry_run=dry_run,
-                                             orig_raw=self.last_raw,layout=self.shape,now=clock())
+                       refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<max(1.1,getattr(self,'last_read_elapsed',0.)+.8))
+        tel=getattr(self,'telemetry',None)
+        if tel is not None:
+            dry_run=tel.dry_run_enabled(clock()) is True
+            trace_on=tel.daily_trace_enabled(clock()) is True
+            if dry_run or trace_on:
+                tel.on_daily_step('send',move,point=seen.point,label=getattr(self,'last_note',''),
+                                  background=bool(bg),dry_run=dry_run,
+                                  orig_raw=getattr(self,'last_raw',None),layout=getattr(self,'shape',None),now=clock())
             if dry_run:
                 if delay:self.wait(delay)
                 return
@@ -1126,7 +1141,7 @@ class Route:
             return dv.destination(self.reader,img,plan.name) or ('scroll_down',)
         limit=14 if strip else 5
         for index in range(limit+1):
-            target=self.stable(read_card,'副本列表未稳定')
+            target=self.stable(read_card,'副本列表未稳定',timeout=12)
             if len(target)==2:break
             if index==limit:raise RuntimeError(f'滚动后未找到「{plan.name}」和对应的前往按钮')
             self.send(target[0],(935,411),nav_check=lambda img,decision=target:(935,411) if read_card(img)==decision else None)
@@ -1772,8 +1787,10 @@ class Route:
                         self.book.completed_steps.add(step)
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         except Exception as exc:
-            if self.telemetry is not None and not getattr(exc,'_evidence_saved',False):
-                self.telemetry.on_daily_error(str(exc),label=self.last_note,orig_raw=self.last_raw,layout=self.shape,now=clock())
+            tel=getattr(self,'telemetry',None)
+            if tel is not None and not getattr(exc,'_evidence_saved',False):
+                tel.on_daily_error(str(exc),label=getattr(self,'last_note',''),orig_raw=getattr(self,'last_raw',None),layout=getattr(self,'shape',None),now=clock())
+                exc._evidence_saved=True
             raise
         finally:
             self.attack.release()
