@@ -18,6 +18,7 @@ DEFAULTS=dict(background=True, talk=True, skip=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_grapple=False, hotel_return=True, hotel_click_ms=100,
               hotel_level='', hotel_difficulty=0, hotel_team=0,
               hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
+              hotel_single_room=False, hotel_single_room_runs=1,
               cursor_sync=True)
 
 

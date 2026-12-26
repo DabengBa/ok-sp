@@ -112,6 +112,8 @@ def trigger_pages(p,cfg):
                     with QSignalBlocker(select):select.setCurrentIndex(0)
                 with QSignalBlocker(p.hotel_budget):
                     p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
+                with QSignalBlocker(p.hotel_single_room_runs):
+                    p.hotel_single_room_runs.setValue(DEFAULTS['hotel_single_room_runs'])
                 with QSignalBlocker(p.hotel_drops):
                     p.hotel_drops.setCurrentIndex(0)
             p.sync()
@@ -130,6 +132,19 @@ def trigger_pages(p,cfg):
             elif name=='hotel_budget':
                 item=p.hotel_budget
                 item.valueChanged.connect(p.sync)
+            elif name=='hotel_single_room_runs':
+                item=p.hotel_single_room_runs
+                item.valueChanged.connect(p.sync)
+                from PySide6.QtWidgets import QWidget
+                row_wrap=QWidget()
+                row_box=QVBoxLayout(row_wrap)
+                row_box.setContentsMargins(0,0,0,0)
+                row_box.setSpacing(0)
+                field(row_box,title,hint,item)
+                formbox.addWidget(row_wrap)
+                p.hotel_single_room_runs_row=row_wrap
+                row_wrap.setVisible(cfg['hotel_single_room'])
+                continue
             elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
                 item.valueChanged.connect(p.sync)
@@ -166,6 +181,7 @@ def trigger_pages(p,cfg):
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
+    p.hotel_single_room_runs=number(1,2147483647,max(1,cfg.get('hotel_single_room_runs',1)),1,' 轮')
     from hotel_chest import DROP_PAIRS
     from hotel_setup import ROMAN,TEAMS,TIERS
     p.hotel_choices={}
@@ -194,6 +210,8 @@ def trigger_pages(p,cfg):
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
         ('hotel_return','通关后返回大世界','处理完宝箱后自动退房，返回大世界即停止。退房后未领的宝箱无法补领。'),
+        ('hotel_single_room','单间速刷','打完第一间房并选卡后立即退出结算并重新挑战，适合速刷通关会员印章与积分。'),
+        ('hotel_single_room_runs','重复次数','完成指定轮数后退出结算（默认 1，大于 0，不设上限）。'),
         ('hotel_claim','领取住宿激励','开启后寻找途中和通关宝箱，消耗精力领奖。关闭时跳过宝箱。'),
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
