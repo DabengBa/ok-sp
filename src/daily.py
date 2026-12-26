@@ -722,11 +722,13 @@ class Route:
                 fresh=nav_check(img) if nav_check else check(self.reader,img)
                 return self.shape==shape and self.epoch==epoch and fresh==point
             if check:cfg['weekly_confirm']=same_prompt
+        read_elapsed=getattr(self,'last_read_elapsed',0.)
+        fresh_limit=max(1.1,(read_elapsed if isinstance(read_elapsed,(int,float)) else 0.)+.8)
         if bg and move=='click' and not cfg.get('weekly_confirm') and hotel_button is None:
             # A short inactive-window press can be silently ignored by UMG.
             # Recheck the age of the decision after waiting for an idle cursor.
             cfg.update(daily_button=True,stay_click=True,
-                       refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<max(1.1,getattr(self,'last_read_elapsed',0.)+.8))
+                       refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<fresh_limit)
         tel=getattr(self,'telemetry',None)
         if tel is not None:
             dry_run=tel.dry_run_enabled(clock()) is True
@@ -753,7 +755,7 @@ class Route:
                     raise RuntimeError(f'历练 · {action} · {reason}')
                 self.note(f'历练 · {action}未发出，重新核对当前页面')
                 self.wait(.2)
-        elif clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
+        elif clock()-self.stamp>fresh_limit or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
             if move in ('turn_left','turn_right','walk','near','left','right','back'):
                 raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
             raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
