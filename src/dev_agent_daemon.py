@@ -355,8 +355,10 @@ def _exec_action(cmd, bus_dir):
     cfg = dict(
         prepare_combat=True,
         daily_nav=True,
+        daily_button=bool(bg and move == 'click'),
+        stay_click=bool(bg and move == 'click'),
         background=bg,
-        cursor_sync=bool(cmd.get('cursor_sync', True)),
+        cursor_sync=bool(cmd.get('cursor_sync', False)),
         mouse_guard=bool(cmd.get('mouse_guard', True)),
         allow_covered_input=bg,
         attempt=attempt,
