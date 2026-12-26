@@ -281,7 +281,7 @@ def scene(img):
         if has(g,'roam') and has(g,'levels',.68):return 'roam'
         if has(g,'training',.73) and has(g,'training_side',.63,(171,216,332,350)):return 'training'
         return 'todo'
-    if has(g,'plan') and has(g,'plan_bar'):return 'plan'
+    if has(g,'plan') and (has(g,'plan_bar') or has(g,'plan_bar',box=(395,80,570,185))):return 'plan'
     if has(g,'start',.78):return 'detail'
     return page(g)
 

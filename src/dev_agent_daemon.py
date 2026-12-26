@@ -360,6 +360,7 @@ def _exec_action(cmd, bus_dir):
         daily_button=bool(bg and move == 'click' and not coffee_click),
         stay_click=bool(bg and move == 'click'),
         coffee_click=coffee_click,
+        refresh=(lambda: True) if (bg and move == 'click') else None,
         background=bg,
         cursor_sync=bool(cmd.get('cursor_sync', True)),
         mouse_guard=bool(cmd.get('mouse_guard', True)),
@@ -878,7 +879,11 @@ def send_and_wait(payload, bus_dir=DEFAULT_BUS_DIR, wait_sec=95.0):
     deadline = time.monotonic() + float(wait_sec)
     while time.monotonic() < deadline:
         if res_path.exists():
-            return json.loads(res_path.read_text(encoding='utf-8'))
+            try:
+                return json.loads(res_path.read_text(encoding='utf-8'))
+            except (PermissionError, json.JSONDecodeError):
+                time.sleep(0.05)
+                continue
         time.sleep(0.15)
     raise TimeoutError(f'Timed out waiting for daemon response: {res_path}')
 
