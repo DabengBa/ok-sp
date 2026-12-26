@@ -7,10 +7,12 @@ if __name__ == '__main__':
     import sys
     sys.path.insert(1, str(ROOT))
 
+import cv2
+import numpy as np
 from daily import Daily, F2, PASS, Route
 import daily_vision as dv
 from screen import locate, read_only
-from affairs import interaction_key
+from affairs import _F_KEYS, interaction_key
 from vision import interaction_badge,interaction_label
 
 
@@ -36,18 +38,46 @@ def hotel_tile(img, reader):
         return hits[0]
 
 
+def occluded_f_keycap(img):
+    """Accept the carriage gold [F] keycap when a white distance tag overlaps its top."""
+    if interaction_label() != 'F' or getattr(img, 'ndim', 0) != 3:
+        return False
+    row = cv2.resize(img[353:400, 600:661], (122, 94))
+    gray = cv2.cvtColor(row, cv2.COLOR_BGR2GRAY)
+    for t in _F_KEYS[:5]:
+        s = t.shape[0]
+        off = s * 16 // 37
+        half = t[off:]
+        _, q, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(gray, half, cv2.TM_CCOEFF_NORMED))
+        y0 = y - off
+        if q < .78 or y0 < 0 or y0 + s > row.shape[0]:
+            continue
+        full = float(cv2.matchTemplate(gray[y0:y0+s, x:x+s], t, cv2.TM_CCOEFF_NORMED)[0, 0])
+        patch = gray[y:y+half.shape[0], x:x+half.shape[1]]
+        if full < .52 or patch.max() < .62 * half.max() or patch.std() <= .30 * half.std():
+            continue
+        bgr = row[y:y+half.shape[0], x:x+s].astype(np.float32)
+        mask = half > half.mean() + half.std()
+        if mask.any() and float((bgr[:, :, 2] - bgr[:, :, 0])[mask].mean()) >= 15.:
+            return True
+    return False
+
+
 def interaction(img, reader):
     if dv.navigation(img) != 'world':
         return None
     words = reader.words(img, 603, 356, 820, 398, .80, 2)
-    key = interaction_badge(img,None if interaction_label()=='F' else reader,words)
+    key = interaction_badge(img, None if interaction_label()=='F' else reader, words)
     name = any(t == '希尔伯特旅馆' and 690 < x < 788 and abs(y-375) < 9 for t, x, y in words)
-    if not key and (interaction_label()!='F' or not interaction_key(dv.gray(img))):
-        return None
+    if not key and interaction_label() == 'F':
+        key = interaction_key(dv.gray(img))
     if not name:
-        name=any(t=='希尔伯特旅馆' and abs(x-748)<16 and abs(y-375)<9
-                 for t,x,y in reader.words(img,681,351,825,404,.80,2.5))
-    if name:return True
+        name = any(t == '希尔伯特旅馆' and abs(x-748) < 16 and abs(y-375) < 9
+                   for t, x, y in reader.words(img, 681, 351, 825, 404, .80, 2.5))
+    if not name:
+        return None
+    if key or occluded_f_keycap(img):
+        return True
 
 
 def at_desk(img, reader):

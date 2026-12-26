@@ -171,7 +171,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(r.observe(self.v,self.img,None,'',t+.5).point,tuple(n*2 for n in point))
                 self.assertTrue(r.still_valid(self.v,self.img))
                 r.record(t+.5)
-                self.assertEqual(r.deadline,91.)
+                self.assertEqual(r.deadline,121.)
             for t in (12,13,14):self.assertFalse(r.observe(self.v,self.img,None,'',t).action)
 
     def test_saved_room_mismatch_cancels_retry_and_wrong_return_is_rejected(self):
@@ -404,7 +404,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(r.observe(self.v,self.img,None,'',t+.5).point,(2240,1302))
                 self.assertTrue(r.still_valid(self.v,self.img))
                 r.record(t+.5)
-                self.assertEqual(r.deadline,91.)
+                self.assertEqual(r.deadline,121.)
             for t in (12,13,14):self.assertFalse(r.observe(self.v,self.img,None,'',t).action)
             self.assertEqual(r.retry.presses,3)
 

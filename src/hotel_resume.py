@@ -23,6 +23,14 @@ def three_stems(img,x,y):
             and bars.sum()<=63)
 
 
+def one_stem(img,x,y):
+    if not isinstance(img,np.ndarray):return False
+    bars=img[y:y+10,x:x+16].mean(axis=2)>145
+    peaks=np.flatnonzero(bars.sum(axis=0)>=8)
+    groups=np.split(peaks,np.flatnonzero(np.diff(peaks)>1)+1) if len(peaks) else []
+    return len(groups)==1 and 1<=len(groups[0])<=2 and bars.sum()<=24
+
+
 def room_context(v,img):
     # The 2x room label often drops one stroke of III at 1440p.
     rows=names(v,img,(24,156,262,184),2.5)
@@ -84,24 +92,30 @@ def pause_choice(v,img,floor,expected=None):
         # At 1440p the cropped III can gain strokes at every scale. Require
         # the registered rank, full header and actual glyphs to agree.
         if not expected:
-            detail_log.snapshot('暂停页.难度未定且无预期',missing=sorted(missing),
-                                extra=sorted(extra_strokes))
-            return
-        tier,rank=expected
-        if extra_strokes:
-            if tier+'难度"I' in header:
-                header=names(v,img,(18,25,337,250),1.5)
-            if (extra_strokes!={tier} or missing-{tier} or rank!=3
-                    or tier+'难度III' not in header
-                    or not three_stems(img,165+16*(len(tier)-6),218)):
-                detail_log.snapshot('暂停页.难度回退不符',expected=expected,
-                                    missing=sorted(missing),extra=sorted(extra_strokes),
-                                    header=header[:8])
+            if len(missing)==1 and not extra_strokes:
+                tier=next(iter(missing))
+                if one_stem(img,165+16*(len(tier)-6),218):
+                    contexts=[(tier,1)]
+            if not contexts:
+                detail_log.snapshot('暂停页.难度未定且无预期',missing=sorted(missing),
+                                    extra=sorted(extra_strokes))
                 return
-        elif missing!={tier}:
-            detail_log.snapshot('暂停页.缺失层级不符',expected=expected,missing=sorted(missing))
-            return
-        contexts=[expected]
+        else:
+            tier,rank=expected
+            if extra_strokes:
+                if tier+'难度"I' in header:
+                    header=names(v,img,(18,25,337,250),1.5)
+                if (extra_strokes!={tier} or missing-{tier} or rank!=3
+                        or tier+'难度III' not in header
+                        or not three_stems(img,165+16*(len(tier)-6),218)):
+                    detail_log.snapshot('暂停页.难度回退不符',expected=expected,
+                                        missing=sorted(missing),extra=sorted(extra_strokes),
+                                        header=header[:8])
+                    return
+            elif missing!={tier}:
+                detail_log.snapshot('暂停页.缺失层级不符',expected=expected,missing=sorted(missing))
+                return
+            contexts=[expected]
     for scale in (2,2.5):
         rows=v.words(img,22,500,306,686,.84,scale)
         hits=[(x,y) for t,x,y in rows if t=='保留进度' and 90<x<180 and abs(y-597)<12]
@@ -281,7 +295,7 @@ class DoorRecovery:
         # Both saving and renewing can include a long loading screen.
         # An already verified save button can still wait up to ten seconds
         # for the user's cursor to become idle. Its position is rechecked.
-        if first:self.deadline=now+(20 if key=='pause' else 90)
+        if first:self.deadline=now+(20 if key=='pause' else 120)
 
     def same_menu_point(self,v,img):
         if self.phase=='save':

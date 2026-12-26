@@ -5,6 +5,7 @@ from viewport import Viewport, task_frame
 from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip,legend_strip
 from daily_vision import navigation, weekly_complete
 from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
+from hotel_setup import TIERS
 from hotel_route import NAV_RECHECK_MAX,same_card_view,grapple_prompt
 from hotel_resume import PAUSE_LABEL
 from hotel_chest import Chest
@@ -456,7 +457,7 @@ class Worker(QObject):
                         attack.release()
                         guard.reset()
                         quest.interrupt()
-                        hotel.interrupt()
+                        hotel.interrupt(stale_frame=True)
                         gate.hits=0
                         setup_wait=None
                         self.status.emit("画面暂停，等待新帧")
@@ -563,10 +564,15 @@ class Worker(QObject):
                         # A desk or a room has no access to the world settings menu.
                         # Do not mark this takeover as a successful settings check.
                         from hotel_entry import at_desk
-                        from hotel import score as hotel_score
+                        from hotel import room_objective, score as hotel_score
                         sg=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
                         if (battle or room(sg)
                                 or (not setup.history and (at_desk(small,vision)
+                                    or (((hotel_score(sg,'progress')>=.78 and hotel_score(sg,'exit')>=.78)
+                                         or (hotel_score(sg,'exit')>.90 and hotel_score(sg,'doors')>.45)
+                                         or (hotel_score(sg,'doors')>=.50 and hotel_score(sg,'progress')>=.55
+                                             and hotel_score(sg,'level')>=.55))
+                                        and room_objective(sg,vision,small))
                                     or (hotel_score(sg,'progress')<.3 and hotel_score(sg,'exit')<.3
                                         and hotel.phone.phone_crest(small,sg))))):
                             hotel_takeover=True
@@ -739,11 +745,13 @@ class Worker(QObject):
                     door_move=doors and seen.action in MOVES
                     grapple=doors and hotel.stage=='doors' and seen.action=='F' and hotel.route.pending=='grapple'
                     entry_target=hotel.entry.target if navigating and not hotel.stage else None
-                    entry_click=bool(entry_target and seen.action=='click' and hotel.entry.word in ENTRY
+                    entry_choice=bool(entry_target and (entry_target[0] in ENTRY or entry_target[0] in TIERS
+                                                        or entry_target[0].startswith('选择难度 ')))
+                    entry_click=bool(entry_choice and seen.action=='click'
                                      and entry_target[0]==hotel.entry.word and seen.label==HOTEL_PREFIX+hotel.entry.word)
                     nav=None
                     if doors and (door_move or grapple or not seen.action):nav=door_nav
-                    elif entry_click or (entry_target and not seen.action and entry_target[0] in ENTRY):
+                    elif entry_click or (entry_choice and not seen.action):
                         nav=entry_nav
                     nav_stamp=stamp
                     rechecked=False
@@ -788,9 +796,10 @@ class Worker(QObject):
                         if bg and seen.action=='click' and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_card)
                     phone_click=(hotel_on and not battle and hotel.stage=='phone'
-                                 and seen.action=='click' and bool(hotel.phone.pending))
+                                 and bool(hotel.phone.pending))
+                    checking_out=hotel_on and not battle and bool(hotel.checkout.phase)
                     recovering=hotel_on and (hotel.recovery.phase or seen.label==PAUSE_LABEL)
-                    frame_limit=NAV_RECHECK_MAX if (recovering or phone_click) else .85
+                    frame_limit=3.5 if phone_click else NAV_RECHECK_MAX if (recovering or checking_out) else .85
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
                     if not stable or (not nav and CLOCK()-stamp>frame_limit):
                         reason='窗口或前台状态变化' if not stable else f'整帧门 {frame_limit:.2f}s'
@@ -848,7 +857,7 @@ class Worker(QObject):
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
-                        limit=battle_limit if battle else NAV_RECHECK_MAX if (recovering or phone_click) else HOTEL_ACTION_TTL
+                        limit=battle_limit if battle else 3.5 if phone_click else NAV_RECHECK_MAX if (recovering or checking_out or entry_click) else HOTEL_ACTION_TTL
                         fresh=bool(card_move) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if seen.action and not fresh:

@@ -846,6 +846,10 @@ def _exec_run_hotel(cmd, bus_dir):
                 u32.AttachThreadInput(fg_tid, cur_tid, False)
         time.sleep(0.3)
 
+    if cmd.get('enter_first'):
+        from hotel_entry import open_hotel
+        enter_notes = []
+        open_hotel(lambda s: enter_notes.append(str(s)))
     raw_before, _, _ = _grab_live(h)
     before_file = bus_dir / 'frames' / f'{tag}_before.jpg'
     _save_redacted(before_file, raw_before)

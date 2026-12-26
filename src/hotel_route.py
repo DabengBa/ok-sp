@@ -589,6 +589,12 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
     # At a distance the blue event crest also matches a weaker hard sword.
     # Keep a verified event door through a strafe when a second door comes
     # out from behind the avatar. Never navigate on the old position alone.
+    # The boss crown shares the crimson sword palette and can also match
+    # 'hard' at the same coordinates, which sorts before 'final' in DOORS.
+    finals=[o for o in options if o[-1]=='final' and o[1]<-.80]
+    if finals:
+        options=[o for o in options if o[-1]!='hard' or not any(
+            abs(o[2]-f[2])<12 and abs(o[3]-f[3])<12 for f in finals)]
     events=[o for o in options if o[-1]=='event' and o[1]<-.84]
     if events:
         options=[o for o in options if o[-1]!='hard' or not any(
@@ -605,7 +611,8 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
         if not options and reader is not None:
             # A distant door may be smaller than the smallest crest template.
             # Require an exact caption and a luminous glyph directly above it.
-            for text,x,y in reader.words(img,28,0,1252,370,.82,1.25):
+            scanned=reader.words(img,28,0,1252,370,.82,1.0)
+            for text,x,y in scanned:
                 if text not in CAPTIONS or y<26 or x<40 or x>1240:continue
                 if np.count_nonzero(g[max(0,y-38):y-8,x-15:x+15]>155)<24:continue
                 kind=CAPTIONS[text]
@@ -660,7 +667,7 @@ def combat_target(target,img,g,reader,floor):
         return target
     if reader is None:return None
     options=[]
-    rows=reader.words(img,28,0,1252,370,.78,1.5)
+    rows=reader.words(img,28,0,1252,370,.78,1.0)
     for text,u,v in rows:
         name=CAPTIONS.get(text)
         if name not in ('normal','hard') or v<26 or not 40<=u<=1240:continue
@@ -817,7 +824,7 @@ class PhoneEvent:
             return
         if now<self.next_check:return Seen(PREFIX+'核对随机事件') if self.visible else None
         if now<self.until:return Seen(PREFIX+'等待事件对白更新')
-        old=self.pending if now-self.next_check<1.0 else None
+        old=self.pending if now-self.next_check<3.5 else None
         old_point=self.point
         self.next_check=now+.25
         self.pending=None
@@ -860,7 +867,7 @@ class PhoneEvent:
                     self.visible=False
                     return
                 guest_options=tuple(t for t,_,_ in reader.words(img,775,265,1260,547,.7,1.5))
-                if guest_options and guest_options not in (self.GUEST,self.QUIZ):return manual
+                if guest_options and guest_options not in (self.GUEST,self.QUIZ,self.MEALS):return manual
                 if not any(t==guest and 552<y<582 for t,x,y in rows):return manual
             # Accept only a clipped suffix directly below the crest. Keep
             # the same checks on speaker, dialogue, prices and choices.
@@ -900,7 +907,7 @@ class PhoneEvent:
             if quiz_intro and choices==self.QUIZ:
                 index=1
                 choice_label='竞答方式'
-            elif guest:
+            elif guest=='迷路的客人':
                 if choices!=self.GUEST or speaker!='迷路的客人' or line!=self.GUEST_LINE:return manual
                 index=1
                 choice_label='客人去向'
@@ -963,6 +970,20 @@ class PhoneEvent:
         self.sent.add(self.pending)
         self.pending=None
         self.until=now+1.05
+
+
+class _FrameReader:
+    """Memoize identical OCR boxes within a single navigate() call."""
+    def __init__(self,reader):
+        self._reader=reader
+        self._cache={}
+
+    def words(self,img,x0,y0,x1,y1,threshold=.8,scale=1):
+        key=(x0,y0,x1,y1)
+        if key in self._cache:return self._cache[key]
+        rows=self._reader.words(img,x0,y0,x1,y1,threshold,scale)
+        self._cache[key]=rows
+        return rows
 
 
 class Route:
@@ -1106,6 +1127,8 @@ class Route:
         return target
 
     def navigate(self,img,g,now,reader=None):
+        if reader is not None and not isinstance(reader,_FrameReader):
+            reader=_FrameReader(reader)
         self.searching=False
         # A shop/event can lead straight to another door without a battle in between.
         floor=floor_number(g,img,reader)
@@ -1245,17 +1268,22 @@ class Route:
                 shifted=0<=now-when<2.5 and 6<raw[1]-x<=120 and abs(raw[2]-y)<18
         else:
             self.uncover_anchor=None
-        target=None if covered and self.uncover_steps<UNCOVER_LIMIT else combat_target(raw,img,g,reader,floor)
+        target=(raw if (raw and raw[0]=='event' and self.focus_kind=='event' and floor in (6,10)
+                        and not covered and not shifted and not lost_left)
+                else None if covered and self.uncover_steps<UNCOVER_LIMIT
+                else combat_target(raw,img,g,reader,floor))
         # Pre-boss floors (e.g. 6/8 or 10/12) can offer only a verified
-        # 随机事件 doorway after scanning confirms no battle door is visible.
-        if (not target and raw and raw[0]=='event' and not covered and not shifted and not lost_left
-                and floor in (6,10) and self.searches>=2 and 100<=raw[2]<=340
+        # 随机事件 doorway after a full-width scan confirms no battle door is visible.
+        if ((not target or (target is raw and raw[0]=='event')) and raw and raw[0]=='event'
+                and not covered and not shifted and not lost_left
+                and floor in (6,10) and (self.searches>=1 or (self.background and self.reframes>=1)
+                                         or self.focus_kind=='event')
+                and 35<=raw[2]<=340
                 and self.focus_kind in ('','event') and not self.inside_shop and not self.vendor
                 and reader is not None):
             ev_labels=reader.words(img,max(0,raw[1]-65),max(0,raw[2]),
-                                   min(1280,raw[1]+65),min(720,raw[2]+55),.75,1.5)
-            if any(t=='随机事件' and abs(u-raw[1])<45 and abs(v-(raw[2]+22))<24 for t,u,v in ev_labels):
-                target=raw
+                                   min(1280,raw[1]+65),min(720,raw[2]+50),.75,1.5)
+            target=raw if any(t in ('随机事件','施机事件') and abs(u-raw[1])<45 and abs(v-(raw[2]+22))<24 for t,u,v in ev_labels) else None
         if not target and (covered or shifted or lost_left):
             self.cross_until=0.
             self.door_hint=None
@@ -1284,6 +1312,12 @@ class Route:
             return self.propose('leaf_diagonal','向左斜穿补给商店门槛',(target[1],460),'walk')
         # At point blank range a partially clipped crest can still match.
         # Prefer a verified, aligned threshold directly under that same crest.
+        # At point blank range in front of the open shop arch the avatar hides
+        # the golden floor sill, while the top 补给商店 banner remains readable.
+        if (self.background and target and target[0]=='supply' and floor in (3,9)
+                and self.focus_kind in ('','supply') and not self.inside_shop and not self.vendor
+                and target[2]<60 and 390<=target[1]<=540):
+            return self.propose('cross','穿过补给商店门',(target[1],80),'walk')
         if target and target[2]<105 and (not self.focus_kind or self.focus_kind==target[0]):
             # At close range even a tapped strafe can jump across the whole
             # opening. Blend a short right step into the forward movement.
@@ -1356,6 +1390,15 @@ class Route:
                                    and delta[:,:36].mean()>7 and delta[:,36:].mean()>7)
                     self.search_view=(self.searches,view,self.background)
                 if self.background and self.searching:
+                    if self.bg_no_yaw:
+                        if self.reframes<4:
+                            step=('back','right','right','left')[self.reframes]
+                            label='后退寻找门标' if step=='back' else '侧移寻找门标'
+                            return self.propose('reframe',label,(640,360),step)
+                        if not self.backed_from_table and healing_prompt(img,reader):
+                            return self.propose('back_from_table','后退避开回血桌，重新找门',(640,360),'back')
+                        self.last=None
+                        return Seen(PREFIX+'后台镜头未转动，继续识别门标，超时后保留进度')
                     if self.static_views>=2 and view.std()>9:
                         # A client can accept A/D but ignore mouse yaw. Do not
                         # oscillate or blindly walk. Keep scanning for a crest

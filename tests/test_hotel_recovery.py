@@ -310,10 +310,10 @@ class PhoneTests(unittest.TestCase):
         self.rows.append(('挂断电话',965,411))
         self.choices=[self.rows[-1]]
         self.assertFalse(self.see(1).action)
-        self.assertFalse(self.see(3).action)
+        self.assertFalse(self.see(5).action)
         self.rows.pop(1)
-        self.assertFalse(self.see(3.4).action)
-        self.assertFalse(self.see(3.8).action)
+        self.assertFalse(self.see(5.4).action)
+        self.assertFalse(self.see(5.8).action)
 
     def test_only_recorded_meal_pair_with_full_free_dialogue_once(self):
         self.choices=[('食肉者狂欢',908,347),('减脂沙拉',901,393)]

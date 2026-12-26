@@ -131,24 +131,40 @@ def room_objective(g,v,img):
         # Require both independent HUD anchors and the exact OCR header.
         # Skip OCR when neither the standard nor the door fallback can pass.
         exit_score=score(g,'exit')
-        standard=score(g,'progress')>=.78 and (exit_score>=.78 or score(g,'level')>=.78)
-        if not standard and (exit_score<=.75 or score(g,'doors')<.40):return stage
+        progress_score=score(g,'progress')
+        level_score=score(g,'level')
+        doors_score=score(g,'doors')
+        standard=progress_score>=.78 and (exit_score>=.78 or level_score>=.78)
+        sconce_doors=(g is not None and doors_score>=.55 and progress_score>=.60
+                      and level_score>=.60 and not timed_battle(g)
+                      and float(g[20:70,20:70].max())>180.)
+        if not standard and not sconce_doors and (exit_score<=.75 or doors_score<.40):return stage
         header=v.words(img,20,89,235,226,.76,2)
         fraction=any(re.fullmatch(r'(?:[1-8]/8|(?:[1-9]|1[0-2])/12)',s) and abs(y-111)<10
                      for s,x,y in header)
-        # Embers/fire can lower the progress template just below .70 while
+        # A wall sconce behind the room fraction can break the wide header box
+        # while the tight fraction crop still reads clearly.
+        if not fraction and (exit_score>.75 or sconce_doors) and any('难度' in s and abs(y-171)<10 for s,x,y in header):
+            fraction=any(re.fullmatch(r'(?:[1-8]/8|(?:[1-9]|1[0-2])/12)',s) and abs(y-111)<10
+                         for s,x,y in v.words(img,19,95,106,128,.75,2.5))
+        # Embers/fire or a wall sconce can lower the HUD icon templates while
         # "进度 x/12", the tier and the exact door caption are still readable.
         # That is a room waiting at a door, not a timed battle. Keep this
-        # OCR proof independent of the failing progress template score.
-        if (fraction and exit_score>.75 and not timed_battle(g)
+        # OCR proof independent of the failing template scores.
+        if (fraction and not timed_battle(g)
+                and (exit_score>.75
+                     or (sconce_doors and any(t.upper()=='ESC' for t,_,_ in v.words(img,20,20,245,70,.75,2))))
                 and any('难度' in s and abs(y-171)<10 for s,x,y in header)
                 and door_objective(v,img,g)):
             return 'buy' if score(g,'buy')>.77 else 'doors'
         if not standard:return stage
-        # Bright wallpaper can erase the tier glyphs at point blank range.
-        # Keep the exact objective, room fraction and two HUD anchors.
-        if (score(g,'exit')>.78 and score(g,'doors')>.7 and not timed_battle(g)
-                and fraction and door_objective(v,img,g)):
+        # Bright wallpaper or brass moulding can erase the tier glyphs and
+        # slightly lower the doors anchor at point blank range. Keep the
+        # exact objective, room fraction, tier prefix and two HUD anchors.
+        if (score(g,'exit')>.78 and not timed_battle(g) and fraction
+                and (score(g,'doors')>.7 or (score(g,'progress')>=.78 and score(g,'doors')>.55
+                     and any(s.startswith(TIERS) and abs(y-171)<10 for s,x,y in header)))
+                and door_objective(v,img,g)):
             return 'buy' if score(g,'buy')>.77 else 'doors'
         if not (fraction
                 and any(s.startswith(TIERS) and '难度' in s and abs(y-171)<10 for s,x,y in header)):
@@ -447,7 +463,7 @@ class Entry:
     def observe(self,img,v,now,g,cfg):
         if self.clicked:
             self.target=None
-            if now-self.at>=25:
+            if now-self.at>=60:
                 self.retry.cancel()
                 self.halted=True
                 return Seen(PREFIX+self.word+'后未确认房间，已暂停，请手动检查')
@@ -509,13 +525,17 @@ class Entry:
 
 
 def checkout_portal(img):
-    """Steering only on the verified finish HUD when the name clips offscreen."""
+    """Steering only on the verified finish HUD when the name clips or shrinks."""
     b,g,r=cv2.split(img[:510])
     mask=((b>150)&(r>85)&(b.astype('int16')-r>32)&(g.astype('int16')-r<35)).astype('uint8')
     mask=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((7,7),np.uint8))
     boxes=cv2.connectedComponentsWithStats(mask)[2][1:]
-    return [(int(x+w//2),int(y+h//2)) for x,y,w,h,area in boxes
-            if y<210 and h>=200 and .25*h<w<.92*h and area>.09*w*h and 5<x and x+w<1275]
+    near=[(int(x+w//2),int(y+h//2)) for x,y,w,h,area in boxes
+          if y<210 and h>=200 and .25*h<w<.92*h and area>.09*w*h and 5<x and x+w<1275]
+    if near:return near
+    far=[(int(x+w//2),int(y+h//2)) for x,y,w,h,area in boxes
+         if 120<=y<=300 and 40<=h<200 and .25*h<w<.65*h and area>.45*w*h and 40<x and x+w<1240]
+    return far if len(far)==1 else []
 
 
 class Checkout:
@@ -532,12 +552,13 @@ class Checkout:
         self.scan_steps=self.still_scans=0
         self.scanned=False
         self.background=False
+        self.no_yaw=False
         self.until=0.
         self.last=None
 
     def begin(self,stage,now):
         self.phase=stage
-        self.deadline=now+(90 if stage=='finish' else 25)
+        self.deadline=now+(150 if stage=='finish' else 25)
         return Seen(PREFIX+'已通关，准备退房')
 
     def stop(self,text):
@@ -572,7 +593,7 @@ class Checkout:
             self.sent.add(key)
             self.phase='result' if key=='door' else 'return'
             self.until=now+1.4
-            self.deadline=now+45
+            self.deadline=now+90
 
     def approach(self,v,img):
         if chest_prompt(v,img):
@@ -588,7 +609,7 @@ class Checkout:
         # A distant, partially visible caption can guide the camera only.
         doors=[(x,y) for s,x,y in v.words(img,0,0,1280,440,.61,1.55)
                if s.startswith('退房') or s.endswith('房离店')]
-        if self.background and not doors:
+        if not doors:
             doors=checkout_portal(img)
         if not doors:
             # After the boss the view can tilt upward: a distant exit sits
@@ -608,7 +629,7 @@ class Checkout:
                     self.still_scans=self.still_scans+1 if same else 0
                 self.scanned=False
                 self.scan_view=view
-                if self.still_scans>=2:
+                if self.still_scans>=2 or self.no_yaw:
                     if self.scan_steps>=14:return self.stop('未找到退房门，请手动对准')
                     move='back' if self.scan_steps<6 else 'left'
                     return self.confirm('widen','后退寻找退房门' if move=='back' else '侧移寻找退房门',
@@ -628,7 +649,7 @@ class Checkout:
                 unchanged=max(abs(a-b) for a,b in zip(point,self.align_origin))<6
                 self.still_turns=self.still_turns+1 if unchanged else 0
                 self.align_origin=None
-            if self.background and self.still_turns>=2 and 20<x<1260:
+            if self.background and (self.still_turns>=2 or self.no_yaw) and 20<x<1260:
                 if self.strafes>=8:return self.stop('退房门方向未改善，请手动靠近')
                 return self.confirm('strafe','侧移靠近退房门','left' if x<532 else 'right',point)
             return self.confirm('align','对准退房门','turn_left' if x<532 else 'turn_right',point)
@@ -751,12 +772,14 @@ class Hotel:
         self.bill=ledger,fee
         return True
 
-    def interrupt(self,*,slow_frame=False):
+    def interrupt(self,*,slow_frame=False,stale_frame=False):
         self.floor_candidate=None
         self.route.interrupt()
-        if slow_frame and not self.recovery.phase and self.recovery.since is not None:
+        if ((slow_frame and not self.recovery.phase and self.recovery.since is not None)
+                or (stale_frame and self.recovery.phase in ('save','tier'))):
             # Drop pending inputs, but don't give a slow OCR loop a new
-            # deadline on every frame. watch() rechecks objective and floor.
+            # deadline on every frame or erase a verified save/tier retry
+            # across a transient WGC pause. watch()/poll() rechecks everything.
             self.recovery.last=self.recovery.candidate=None
         else:self.recovery.interrupt()
         self.phone.pending=None
@@ -861,6 +884,7 @@ class Hotel:
             if not stage and panel(v,img):
                 return self.checkout.stop('退房期间出现住宿激励页，未领取')
             self.checkout.background=self.route.background
+            self.checkout.no_yaw=self.route.bg_no_yaw
             return self.checkout.observe(v,img,stage,now)
         if battle:
             self.chest.interrupt()

@@ -1204,7 +1204,7 @@ class HotelRecovery(unittest.TestCase):
                 self.assertEqual(r.observe(self.img,g,'doors',7.7).action,'left')
             r.interrupt()
             for t in (8.,8.2):s=r.observe(self.img,g,'doors',t)
-            self.assertEqual(s.action,'turn_right')
+            self.assertEqual(s.action,'right')
 
     def test_door_under_wall_lamp_needs_both_dim_hud_anchors(self):
         from hotel import room
@@ -1783,7 +1783,7 @@ class HotelSetupTests(unittest.TestCase):
                 self.assertTrue(self.entry.still_valid(self.a,self.v,dict(DEFAULTS,queue_resume_stay=True)))
                 self.entry.record(start+3.8)
                 self.assertEqual(self.entry.retry.presses,i+1)
-            for t in (11.,12.,18.,23.,34.):self.assertFalse(self.frame(t).action)
+            for t in (11.,12.,18.,23.,69.):self.assertFalse(self.frame(t).action)
             self.assertTrue(self.entry.halted)
 
     def test_disappearance_change_or_interruption_invalidates_stay_retry(self):
@@ -2175,7 +2175,7 @@ class HotelReturn(unittest.TestCase):
         self.confirmed('back')
         self.words.clear()
         self.confirmed('','')
-        self.now+=95
+        self.now+=155
         self.assertFalse(self.frame('').action)
         self.assertTrue(self.hotel.checkout.halted)
         self.assertEqual(self.hotel.chest.spent,0)
