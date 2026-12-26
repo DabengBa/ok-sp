@@ -9,9 +9,13 @@ with np.load(ASSETS / 'simple_hud.npz',allow_pickle=False) as _data:
     SIMPLE_HUD=_data['mode_hud']
     SIMPLE_TRAINING=_data['lesson']
 KEYCODES={'E':69,'Q':81,'One':49,'Two':50,'Three':51,'Four':52,'MB':4}
-def hud_scores(img):
+def hud_scores(img,*,legend_override=None):
     g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
-    rois=(g[330:477,1110:],g[330:477,1110:],g[568:630,1110:],g[624:695,1040:1185],
+    if legend_override is not None:
+        leg=cv2.cvtColor(legend_override,cv2.COLOR_BGR2GRAY) if legend_override.ndim==3 else legend_override
+    else:
+        leg=g[330:477,1110:]
+    rois=(leg,leg,g[568:630,1110:],g[624:695,1040:1185],
           g[642:700,490:600],g[147:247,:82])
     return np.array([cv2.matchTemplate(r,ANCHORS[k],cv2.TM_CCOEFF_NORMED).max()
                      for k,r in zip(('guard','dash','e','q','hp','task'),rois)],dtype='f')
@@ -44,6 +48,17 @@ def defense_strip(raw,layout):
     scale=w/1280
     band=raw[h-round(286*scale):h-round(200*scale),round(598*scale):round(682*scale)]
     return cv2.resize(band,(84,86),interpolation=cv2.INTER_AREA)
+
+
+def legend_strip(raw,layout):
+    """On native 16:10 the right-hand guard/dash legend sits in the resampled middle band."""
+    h,w=raw.shape[:2]
+    if len(layout.logical)!=6 or not layout.vertical or abs(w/h-1.6)>.01:return None
+    scale=w/1280
+    offset=(h-round(w*9/16))//2
+    band=raw[max(0,round(330*scale)+offset):min(h,round(477*scale)+offset),round(1110*scale):]
+    if band.shape[0]<20 or band.shape[1]<20:return None
+    return cv2.resize(band,(170,147),interpolation=cv2.INTER_AREA)
 
 
 def _detail(a,sigma=2.):
@@ -128,9 +143,9 @@ def defense_prompt(img,*,strip_override=None,stats=None):
     return matches[0] if len(matches)==1 else ('',())
 
 
-def active(img,*,allow_hotel=False,confirmed_prompt=False):
+def active(img,*,allow_hotel=False,confirmed_prompt=False,legend_override=None):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
-    guard,dash,e,q,hp,task=hud_scores(gray)
+    guard,dash,e,q,hp,task=hud_scores(gray,legend_override=legend_override)
     # Slow-motion effects can wash out both right-hand labels. Only the
     # paired transient key + caption permits weaker legend and skill scores.
     if confirmed_prompt and hp>.80 and max(guard,dash)>.40 and max(e,q)>.40:
@@ -360,11 +375,11 @@ class Guard:
         self.repeat_until=0
         return True
 
-    def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False,strip_override=None):
+    def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False,strip_override=None,legend_override=None):
         """Return status, point and a one-shot action. Never sleep on a pending dodge."""
         self.details={}
         move,xy=defense_prompt(img,strip_override=strip_override,stats=self.details)
-        if not active(img,allow_hotel=allow_hotel,confirmed_prompt=bool(move)):
+        if not active(img,allow_hotel=allow_hotel,confirmed_prompt=bool(move),legend_override=legend_override):
             self.repeat_until=0
             if move:self.details['decision']='hud_missing'
             self.prompt_gaps=0

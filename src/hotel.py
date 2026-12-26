@@ -107,7 +107,10 @@ def room(g):
         if min(progress,level,score(g,'doors'))>.82:return 'doors'
         return ''
     if score(g,'buy')>.77:return 'buy'
-    if score(g,'doors')>.74:return 'doors'
+    if (score(g,'doors')>.74
+            or (score(g,'doors')>.64 and progress>.88 and level>.75 and score(g,'exit')>.90
+                and score(g,'start_goal')<.40 and score(g,'key')<.55 and not timed_battle(g))):
+        return 'doors'
     if score(g,'start_goal')>.74:
         prompt,key=score(g,'start'),score(g,'key')
         if prompt>.79 and key>.74:return 'start'
@@ -1166,6 +1169,7 @@ class Hotel:
             self.start_attempts+=1
             self.start_at=now
             self.start_hits=0
+            self.verified_until=max(self.verified_until,now+30)
         elif seen.action in ('walk','near','turn_left','turn_right','left','right'):
             self.path.record(seen.action,now)
         self.until=now+{'guard':.32,'dodge':.32,'F':.50}.get(seen.action,.16)

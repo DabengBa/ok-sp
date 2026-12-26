@@ -2,7 +2,7 @@ from screen import Capture, CaptureUnavailable, locate, w, is_game, cv2, read_on
 from vision import Vision,Seen,story_cursor
 from entry import STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
-from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip
+from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip,legend_strip
 from daily_vision import navigation, weekly_complete
 from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
 from hotel_route import NAV_RECHECK_MAX,same_card_view,grapple_prompt
@@ -103,21 +103,29 @@ class HotelNavigation:
         self.reported=-100.
 
     @staticmethod
-    def recheck(grab,verify,limit):
+    def recheck(grab,verify,limit,point=None):
         img=grab()
         at=CLOCK()
         if img is None or not verify(img):return None,'target_changed'
         elapsed=CLOCK()-at
         if elapsed>=limit:return None,'stale_frame'
         if elapsed>=HOTEL_ACTION_TTL:
-            # OCR itself can be slow. Require another visually unchanged
-            # frame, including small local changes such as a replaced button.
+            # OCR itself can be slow. Require another visually stable frame:
+            # tolerate minor 3D background animation while rejecting page transitions
+            # or any local change around the target button.
             latest=grab()
             at=CLOCK()
             if latest is None or img.shape!=latest.shape:return None,'target_changed'
             delta=cv2.absdiff(img,latest)
-            if cv2.resize(delta,(64,36),interpolation=cv2.INTER_AREA).max()>12:
+            s64=cv2.resize(delta,(64,36),interpolation=cv2.INTER_AREA)
+            if s64.mean()>4 or (s64>12).mean()>0.03:
                 return None,'target_changed'
+            if point and len(point)==2:
+                cx,cy=int(point[0])//2,int(point[1])//2
+                h,w_=delta.shape[:2]
+                patch=delta[max(0,cy-45):min(h,cy+45),max(0,cx-120):min(w_,cx+120)]
+                if patch.size and (patch.mean()>6 or cv2.resize(patch,(16,8),interpolation=cv2.INTER_AREA).max()>12):
+                    return None,'target_changed'
         return at,''
 
     def skipped(self,worker,seen,age,limit,bg,reason):
@@ -476,6 +484,7 @@ class Worker(QObject):
                     previous_layout=layout
                     orig_raw=raw
                     strip=defense_strip(raw,layout)
+                    legend=legend_strip(raw,layout)
                     raw=layout.frame(raw)
                     small=task_frame(raw)
                     if probe=='weekly_quota':
@@ -510,7 +519,7 @@ class Worker(QObject):
                     if director:
                         guard.audio_hint=director.audio(getattr(self,'assists',None),h,stamp)
                     battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0,
-                                         prompts_only=auto and not director,allow_hotel=auto and (not director or cfg.get('hotel',False)),strip_override=strip)
+                                         prompts_only=auto and not director,allow_hotel=auto and (not director or cfg.get('hotel',False)),strip_override=strip,legend_override=legend)
                     if guard.details and not probe and not observing:
                         guard.trace(self.journal,stamp,CLOCK(),bg,round((stamp-capture_start)*1000))
                     if battle and battle[2] in ('guard','dodge') and getattr(self,'assists',None) and not probe:
@@ -747,7 +756,8 @@ class Worker(QObject):
                             if door_move:return same_door_view(small,current,vision)
                             return hotel.entry.still_valid(current,vision,options)
                         if seen.action and (grapple or age>=HOTEL_ACTION_TTL):
-                            nav_stamp,reason=nav.recheck(grab_nav,verify_nav,nav_limit)
+                            nav_stamp,reason=nav.recheck(grab_nav,verify_nav,nav_limit,
+                                                         point=seen.point if seen.action=='click' else None)
                             if reason:
                                 nav.skipped(self,seen,CLOCK()-stamp,nav_limit,bg,reason)
                                 continue
@@ -764,14 +774,16 @@ class Worker(QObject):
                                 return False
                             return same_card_view(small,task_frame(layout.frame(fresh)),hotel.stage,
                                                   hotel.route.pending=='card_f')
-                        if CLOCK()-stamp>=.85 or not refresh_card():
+                        if CLOCK()-stamp>=NAV_RECHECK_MAX or not refresh_card():
                             hotel.route.last=None
                             continue
                         if bg and seen.action=='click' and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_card)
+                    recovering=hotel_on and (hotel.recovery.phase or seen.label==PAUSE_LABEL)
+                    frame_limit=NAV_RECHECK_MAX if recovering else .85
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
-                    if not stable or (not nav and CLOCK()-stamp>.85):
-                        reason='窗口或前台状态变化' if not stable else '整帧门 0.85s'
+                    if not stable or (not nav and CLOCK()-stamp>frame_limit):
+                        reason='窗口或前台状态变化' if not stable else f'整帧门 {frame_limit:.2f}s'
                         frame_log.record('丢弃',mode,seen.label,stamp,reason)
                         if director:director.interrupt(CLOCK())
                         attack.release()
@@ -826,8 +838,7 @@ class Worker(QObject):
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
-                        recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
-                        limit=battle_limit if battle else .8 if recovering else HOTEL_ACTION_TTL
+                        limit=battle_limit if battle else NAV_RECHECK_MAX if recovering else HOTEL_ACTION_TTL
                         fresh=bool(card_move) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if seen.action and not fresh:

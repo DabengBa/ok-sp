@@ -17,8 +17,8 @@ from vision import interaction_badge,interaction_label
 def hotel_tab(img, reader):
     if dv.navigation(img) not in F2:
         return None
-    hits = [(x, y) for text, x, y in reader.words(img, 565, 135, 740, 185, .80, 2)
-            if text == '希尔伯特旅馆' and 605 <= x <= 704 and abs(y-160) <= 9]
+    hits = [(x, y) for text, x, y in reader.words(img, 565, 135, 740, 225, .80, 2)
+            if text == '希尔伯特旅馆' and 605 <= x <= 704 and 150 <= y <= 212]
     if len(hits) == 1:
         return hits[0]
 
@@ -30,8 +30,8 @@ def hotel_tile(img, reader):
     if not any(t == '希尔伯特旅馆' for t, _, _ in title):
         return None
     # The points exchange is just below the card. Require its own title.
-    hits = [(x, y) for t, x, y in reader.words(img, 207, 419, 536, 497, .80, 2)
-            if t == '希尔伯特旅馆' and 320 < x < 450 and 435 < y < 480]
+    hits = [(x, y) for t, x, y in reader.words(img, 207, 419, 536, 545, .80, 2)
+            if t == '希尔伯特旅馆' and 320 < x < 450 and 435 <= y <= 530]
     if len(hits) == 1:
         return hits[0]
 

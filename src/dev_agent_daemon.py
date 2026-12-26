@@ -770,11 +770,251 @@ def _exec_child_launch_workspace(cmd, bus_dir):
     return res
 
 
+def _exec_run_hotel(cmd, bus_dir):
+    from PySide6.QtCore import QCoreApplication
+    from screen import locate, read_only
+    from worker import Worker, DEFAULTS
+
+    h = int(locate() or 0)
+    if not h:
+        return {'ok': False, 'op': 'run_hotel', 'error': 'game_window_not_found'}
+    if read_only(h):
+        return {'ok': False, 'op': 'run_hotel', 'error': 'game_window_read_only'}
+
+    gui_block = _ensure_gui_idle(bus_dir, cmd)
+    if gui_block is not None:
+        return {'ok': False, 'op': 'run_hotel', **gui_block}
+
+    cfg = dict(DEFAULTS)
+    settings_path = ROOT / 'settings-standard.json'
+    if settings_path.is_file():
+        try:
+            cfg.update(json.loads(settings_path.read_text(encoding='utf-8')))
+        except Exception:
+            pass
+    cfg.update(cmd.get('cfg') or {})
+    cfg['hotel'] = True
+    cfg.setdefault('background', True)
+    cfg.setdefault('cursor_sync', True)
+    cfg.setdefault('mouse_guard', True)
+
+    tag = str(cmd.get('id', 'hotel'))
+    duration_sec = float(cmd.get('duration_sec', 90))
+    snap_interval = float(cmd.get('snap_interval', 20))
+    if cmd.get('unfocus_game'):
+        import ctypes
+        from screen import w
+        u32 = ctypes.windll.user32
+        target_bg = 0
+        def _find_other(hwnd, _):
+            nonlocal target_bg
+            if hwnd != h and w.IsWindowVisible(hwnd):
+                t = w.GetWindowText(hwnd) or ''
+                if 'OK-SP' in t or 'PowerShell' in t or 'cmd.exe' in t:
+                    target_bg = hwnd
+                    return False
+            return True
+        try:
+            w.EnumWindows(_find_other, None)
+        except Exception:
+            pass
+        if not target_bg:
+            target_bg = u32.FindWindowW('Shell_TrayWnd', None)
+        if target_bg:
+            u32.keybd_event(0x12, 0, 0, 0)
+            u32.keybd_event(0x12, 0, 2, 0)
+            u32.ShowWindow(target_bg, 9)
+            u32.BringWindowToTop(target_bg)
+            u32.SetForegroundWindow(target_bg)
+        time.sleep(0.3)
+    elif cmd.get('focus_game'):
+        import ctypes
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        fg = u32.GetForegroundWindow()
+        fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
+        cur_tid = k32.GetCurrentThreadId()
+        attached = False
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(u32.AttachThreadInput(fg_tid, cur_tid, True))
+        try:
+            u32.ShowWindow(h, 9)
+            u32.BringWindowToTop(h)
+            u32.SetForegroundWindow(h)
+        finally:
+            if attached:
+                u32.AttachThreadInput(fg_tid, cur_tid, False)
+        time.sleep(0.3)
+
+    raw_before, _, _ = _grab_live(h)
+    before_file = bus_dir / 'frames' / f'{tag}_before.jpg'
+    _save_redacted(before_file, raw_before)
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    events = []
+    statuses = []
+    halted_msg = []
+    snaps = []
+    t0 = time.monotonic()
+
+    def rec(kind, text):
+        entry_rec = {'t': round(time.monotonic() - t0, 2), 'kind': kind, 'text': str(text)}
+        if kind == 'status':
+            if not statuses or statuses[-1]['text'] != str(text):
+                statuses.append(entry_rec)
+        else:
+            events.append(entry_rec)
+        if kind == 'halted':
+            halted_msg.append(str(text))
+
+    worker = Worker()
+    worker.event.connect(lambda s: rec('event', s))
+    worker.status.connect(lambda s: rec('status', s))
+    worker.mode_warning.connect(lambda s: rec('warning', s))
+    worker.halted.connect(lambda s: rec('halted', s))
+    worker.thread.start()
+    worker.configure(cfg, live=True)
+
+    next_snap = t0 + snap_interval
+    stop_reason = 'duration_elapsed'
+    try:
+        while time.monotonic() - t0 < duration_sec:
+            app.processEvents()
+            if halted_msg:
+                stop_reason = 'halted'
+                break
+            if _f8_pressed():
+                stop_reason = 'f8'
+                break
+            now = time.monotonic()
+            if snap_interval > 0 and now >= next_snap:
+                next_snap = now + snap_interval
+                try:
+                    raw_mid, _, _ = _grab_live(h)
+                    mid_file = bus_dir / 'frames' / f'{tag}_t{int(now - t0)}s.jpg'
+                    _save_redacted(mid_file, raw_mid)
+                    snaps.append(_rel_runtime(mid_file))
+                except Exception:
+                    pass
+            time.sleep(0.1)
+    finally:
+        worker.live = False
+        worker.preparing = False
+        worker.exit.set()
+        try:
+            worker.attack.release()
+        except Exception:
+            pass
+        worker.thread.join(timeout=5)
+        app.processEvents()
+
+    after_file = bus_dir / 'frames' / f'{tag}_after.jpg'
+    try:
+        raw_after, _, _ = _grab_live(h)
+        _save_redacted(after_file, raw_after)
+        after_rel = _rel_runtime(after_file)
+    except Exception:
+        after_rel = None
+
+    return {
+        'ok': not halted_msg,
+        'op': 'run_hotel',
+        'stop_reason': stop_reason,
+        'halted': halted_msg,
+        'hotel_level': cfg.get('hotel_level', ''),
+        'hotel_difficulty': cfg.get('hotel_difficulty', 0),
+        'events': events[-80:],
+        'statuses': statuses[-40:],
+        'before': _rel_runtime(before_file),
+        'snaps': snaps,
+        'after': after_rel,
+    }
+
+
+def _exec_resize_game(cmd, bus_dir):
+    import ctypes
+    from ctypes import wintypes
+    from screen import locate, read_only, w
+
+    h = int(locate() or 0)
+    if not h:
+        return {'ok': False, 'op': 'resize_game', 'error': 'game_window_not_found'}
+    if read_only(h):
+        return {'ok': False, 'op': 'resize_game', 'error': 'game_window_read_only'}
+
+    user32 = ctypes.windll.user32
+    scr_w = int(user32.GetSystemMetrics(0))
+    scr_h = int(user32.GetSystemMetrics(1))
+
+    def _rects():
+        wr = wintypes.RECT()
+        cr = wintypes.RECT()
+        user32.GetWindowRect(h, ctypes.byref(wr))
+        user32.GetClientRect(h, ctypes.byref(cr))
+        return {
+            'window': [wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top],
+            'client': [cr.right - cr.left, cr.bottom - cr.top],
+            'style': hex(int(user32.GetWindowLongW(h, -16)) & 0xFFFFFFFF),
+        }
+
+    before = _rects()
+    target_w = int(cmd.get('width', 1920))
+    target_h = int(cmd.get('height', 1080))
+    mode = str(cmd.get('mode', 'auto'))
+    if mode == 'auto':
+        mode = 'borderless' if (target_w >= scr_w and target_h >= scr_h) else 'windowed'
+
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+    SWP_FRAMECHANGED = 0x0020
+    GWL_STYLE = -16
+    WS_CAPTION = 0x00C00000
+    WS_THICKFRAME = 0x00040000
+    WS_MINIMIZEBOX = 0x00020000
+    WS_MAXIMIZEBOX = 0x00010000
+    WS_SYSMENU = 0x00080000
+    WS_POPUP = 0x80000000
+
+    style = int(user32.GetWindowLongW(h, GWL_STYLE)) & 0xFFFFFFFF
+    if mode == 'borderless':
+        new_style = (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP
+        user32.SetWindowLongW(h, GWL_STYLE, new_style)
+        user32.SetWindowPos(h, 0, 0, 0, target_w, target_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    else:
+        rc = wintypes.RECT(0, 0, target_w, target_h)
+        ex = int(user32.GetWindowLongW(h, -20)) & 0xFFFFFFFF
+        user32.AdjustWindowRectEx(ctypes.byref(rc), style, False, ex)
+        ow = rc.right - rc.left
+        oh = rc.bottom - rc.top
+        x = max(0, (scr_w - ow) // 2)
+        y = max(0, (scr_h - oh) // 2)
+        user32.SetWindowPos(h, 0, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+
+    time.sleep(0.6)
+    after = _rects()
+    raw, _, layout = _grab_live(h)
+    snap_file = bus_dir / 'frames' / f"{cmd.get('id', 'resize')}_after.jpg"
+    _save_redacted(snap_file, raw)
+    return {
+        'ok': True,
+        'op': 'resize_game',
+        'screen': [scr_w, scr_h],
+        'mode': mode,
+        'before': before,
+        'after': after,
+        'layout': layout.label,
+        'frame_shape': list(raw.shape[:2]),
+        'file': _rel_runtime(snap_file),
+    }
+
+
 HANDLERS['child_probe'] = _exec_child_probe
 HANDLERS['child_tests'] = _exec_child_tests
 HANDLERS['child_enable'] = _exec_child_enable
 HANDLERS['child_daemon'] = _exec_child_daemon
 HANDLERS['child_launch_workspace'] = _exec_child_launch_workspace
+HANDLERS['run_hotel'] = _exec_run_hotel
+HANDLERS['resize_game'] = _exec_resize_game
 
 
 def _run_one_subprocess(cmd_path, res_path, timeout_sec, bus_dir=DEFAULT_BUS_DIR):
