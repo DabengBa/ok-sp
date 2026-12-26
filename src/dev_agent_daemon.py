@@ -757,10 +757,23 @@ def _exec_child_daemon(cmd, bus_dir):
     return {'ok': False, 'op': 'child_daemon', 'error': f'unsupported_action: {action}'}
 
 
+def _exec_child_launch_workspace(cmd, bus_dir):
+    from dev_child_workspace import launch_in_child
+    res = launch_in_child(
+        start_gui=bool(cmd.get('start_gui', True)),
+        start_game=bool(cmd.get('start_game', True)),
+        start_daemon=bool(cmd.get('start_daemon', False)),
+        launcher_path=cmd.get('launcher_path') or None,
+    )
+    res.setdefault('op', 'child_launch_workspace')
+    return res
+
+
 HANDLERS['child_probe'] = _exec_child_probe
 HANDLERS['child_tests'] = _exec_child_tests
 HANDLERS['child_enable'] = _exec_child_enable
 HANDLERS['child_daemon'] = _exec_child_daemon
+HANDLERS['child_launch_workspace'] = _exec_child_launch_workspace
 
 
 def _run_one_subprocess(cmd_path, res_path, timeout_sec, bus_dir=DEFAULT_BUS_DIR):
