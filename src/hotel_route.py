@@ -63,7 +63,6 @@ def same_card_view(previous,current,stage,confirm):
     if stage not in CENTRES or current.shape!=previous.shape:return False
     g=cv2.cvtColor(current,cv2.COLOR_BGR2GRAY)
     if not card_row(g,stage) or lit(g,'ok')!=confirm:return False
-    if stage=='cards' and match(g,'recast_hint'):return False
     # Compare the three titles independently. An unchanged column alone
     # does not prove that a refresh or a new selection page hasn't appeared.
     for x in CENTRES[stage]:
@@ -966,6 +965,7 @@ class Route:
         self.grapple_floors=set()
         self.vendor=False
         self.card=self.card_stage=''
+        self.recast_sent=False
         self.now=0.
         self.waiting=''
         self.wait_since=0.
@@ -1516,12 +1516,21 @@ class Route:
             self.back_steps=0
         if not stage:
             self.in_menu=False
-        if now<self.until:return self.wait('等待界面更新')
-        if stage=='cards' and match(g,'recast') and match(g,'recast_hint'):
+        if stage and stage!='recast':
+            self.recast_sent=False
+        if stage=='recast':
             self.build.interrupt()
-            if self.card!='recast' and match(g,'recast_arrow') and lit(g,'recast_ok'):
+            self.reset_door()
+            self.grapple_side=''
+            self.searching=False
+            self.uncover_anchor=None
+            self.cross_until=self.recover_at=0.
+            self.back_steps=0
+            if now<self.until:return self.wait('等待界面更新')
+            if not self.recast_sent and match(g,'recast_arrow') and lit(g,'recast_ok'):
                 return self.propose('recast','确认当前催化剂重塑',(1146,660))
             return self.wait('等待重塑结束或手动选择催化剂')
+        if now<self.until:return self.wait('等待界面更新')
         if self.in_menu:
             # A lit confirmation also permits takeover after a manual selection.
             if not card_rounds_open(self.card_rounds):
@@ -1589,7 +1598,7 @@ class Route:
             self.build.picked=None
             self.card_action='check_exit' if move=='F' else ''
             self.card_rounds+=1
-        elif name=='recast':self.card='recast'
+        elif name=='recast':self.recast_sent=True
         else:
             self.steps+=1
             self.uncover_anchor=None
