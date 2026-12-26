@@ -253,6 +253,39 @@ def _exec_eval_vision(cmd, bus_dir):
     }
 
 
+def _read_gui_state(bus_dir, stale_sec=5.0):
+    path = Path(bus_dir) / 'gui_state.json'
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    if time.time() - float(data.get('updated_at', 0.0)) > stale_sec:
+        return None
+    return data
+
+
+def _ensure_gui_idle(bus_dir, cmd, wait_sec=5.0):
+    state = _read_gui_state(bus_dir)
+    if not state or not state.get('busy'):
+        return None
+    if not cmd.get('auto_pause_gui', True):
+        return {'error': 'gui_busy', 'gui_state': state}
+    req = Path(bus_dir) / 'gui_pause.request'
+    try:
+        req.write_text(str(cmd.get('id', 'daemon')), encoding='utf-8')
+    except OSError:
+        pass
+    deadline = time.monotonic() + float(wait_sec)
+    while time.monotonic() < deadline:
+        time.sleep(0.2)
+        state = _read_gui_state(bus_dir)
+        if not state or not state.get('busy'):
+            return None
+    return {'error': 'gui_busy', 'gui_state': state}
+
+
 def _exec_action(cmd, bus_dir):
     import daily_vision as dv
     from actions import InputAttempt, background_input, perform
@@ -311,6 +344,10 @@ def _exec_action(cmd, bus_dir):
             'nav_before': nav_before,
             'before': _rel_runtime(before_file),
         }
+
+    gui_block = _ensure_gui_idle(bus_dir, cmd)
+    if gui_block is not None:
+        return {'ok': False, 'op': 'action', **gui_block}
 
     bg = bool(cmd.get('background', w.GetForegroundWindow() != h))
     ident = owner(h)
@@ -382,6 +419,10 @@ def _exec_run_step(cmd, bus_dir):
 
     tag = str(cmd.get('id', 'step'))
     dry_run = bool(cmd.get('dry_run', False))
+    if not dry_run:
+        gui_block = _ensure_gui_idle(bus_dir, cmd)
+        if gui_block is not None:
+            return {'ok': False, 'op': 'run_step', 'step': step, **gui_block}
     plan_kwargs = dict(cmd.get('plan') or {})
     plan_kwargs.setdefault('background', True)
     plan_kwargs.setdefault('estate', True)
@@ -444,7 +485,7 @@ def _exec_run_step(cmd, bus_dir):
     except Exception as exc:
         error_msg = f'{type(exc).__name__}: {exc}'
         tb_text = traceback.format_exc()
-        if route.last_raw is not None:
+        if route.last_raw is not None and not getattr(exc, '_evidence_saved', False):
             telemetry.on_daily_error(error_msg, label=route.last_note, orig_raw=route.last_raw, layout=route.shape)
     finally:
         try:

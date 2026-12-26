@@ -656,9 +656,11 @@ class Route:
                 return value
             previous=key
             self.wait(.13)
-        if self.telemetry is not None and self.telemetry.daily_trace_enabled(clock()):
+        if self.telemetry is not None:
             self.telemetry.on_daily_error(reason,label=self.last_note,orig_raw=self.last_raw,layout=self.shape,now=clock())
-        raise RuntimeError(reason)
+        err=RuntimeError(reason)
+        err._evidence_saved=True
+        raise err
 
     def page(self,*names,timeout=9,starting=False):
         def check(img):
@@ -1769,6 +1771,10 @@ class Route:
                         roam.checkpoint(self,step)
                         self.book.completed_steps.add(step)
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
+        except Exception as exc:
+            if self.telemetry is not None and not getattr(exc,'_evidence_saved',False):
+                self.telemetry.on_daily_error(str(exc),label=self.last_note,orig_raw=self.last_raw,layout=self.shape,now=clock())
+            raise
         finally:
             self.attack.release()
             self.cam.close()

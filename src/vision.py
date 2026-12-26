@@ -176,6 +176,11 @@ class Vision:
             if p>=threshold:
                 dx,dy=np.mean(box,axis=0)/scale
                 out.append((re.sub(r"\s+","",t),x+round(dx),y+round(dy)))
+        try:
+            import dev_telemetry
+            dev_telemetry.record_ocr_evidence(roi,(x,y,r,b),out,threshold=threshold,scale=scale)
+        except Exception:
+            pass
         return out
 
     def scan(self, frame, cfg, pending=False):

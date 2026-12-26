@@ -13,10 +13,12 @@ when debug flags are absent:
   dispatching to the game, logs planned actions/coordinates to events.jsonl,
   and saves crosshair-annotated UID-redacted snapshots to runtime/debug_frames/.
 """
+import datetime
 import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -80,9 +82,14 @@ def probe_prompts(small, *, strip_override=None):
     return detail
 
 
+_ACTIVE_TELEMETRY = None
+
+
 class DevTelemetry:
     def __init__(self, runtime_dir=None, *, max_events_bytes=5_000_000, max_ui_bytes=2_000_000,
-                 max_frames=30, probe_interval=0.5, idle_probe_interval=1.5, flag_poll=0.2):
+                 max_frames=30, probe_interval=0.5, idle_probe_interval=1.5, flag_poll=0.2,
+                 evidence_retention_days=3, ocr_dedup_sec=2.0):
+        global _ACTIVE_TELEMETRY
         base = runtime_dir or os.environ.get('OKSP_RUNTIME_DIR') or (ROOT / 'runtime')
         self.runtime = Path(base)
         self.events_path = self.runtime / 'events.jsonl'
@@ -93,6 +100,9 @@ class DevTelemetry:
         self.snap_request = self.runtime / 'snap.request'
         self.frames_dir = self.runtime / 'debug_frames'
         self.daily_frames_dir = self.runtime / 'daily_trace'
+        self.evidence_dir = self.runtime / 'evidence'
+        self.evidence_retention_days = int(evidence_retention_days)
+        self.ocr_dedup_sec = float(ocr_dedup_sec)
         self.max_events_bytes = max_events_bytes
         self.max_ui_bytes = max_ui_bytes
         self.max_frames = max_frames
@@ -109,13 +119,18 @@ class DevTelemetry:
         self._daily_trace_on = False
         self._snap_checked = -1e9
         self._last_probe = -1e9
+        self._last_prune = -1e9
         self._last_battle = False
         self._last_hit = ''
         self._last_near = False
         self._last_snap = {}
+        self._ocr_last = {}
         self._frame_seq = 0
         self._daily_seq = 0
+        self._ocr_seq = 0
+        self._gui_timer = None
         self._warned = False
+        _ACTIVE_TELEMETRY = self
 
     def _warn_once(self, msg, exc):
         if not self._warned:
@@ -429,10 +444,79 @@ class DevTelemetry:
             self._warn_once('on_daily_step failed', exc)
             return None
 
+    def _prune_old_evidence(self, now=None, *, force=False, today=None):
+        now = time.monotonic() if now is None else now
+        if not force and now - self._last_prune < 3600.0:
+            return 0
+        self._last_prune = now
+        if not self.evidence_dir.is_dir():
+            return 0
+        today = today or datetime.date.today()
+        cutoff = today - datetime.timedelta(days=max(0, self.evidence_retention_days))
+        removed = 0
+        for child in self.evidence_dir.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                day = datetime.date.fromisoformat(child.name)
+            except ValueError:
+                continue
+            if day < cutoff:
+                try:
+                    shutil.rmtree(child)
+                    removed += 1
+                except OSError as exc:
+                    self._warn_once('prune evidence failed', exc)
+        return removed
+
+    def ocr_evidence_enabled(self):
+        return os.environ.get('OKSP_OCR_EVIDENCE', '1') != '0'
+
+    def _save_evidence_error(self, orig_raw, reason, label, layout, now=None):
+        self._prune_old_evidence(now)
+        day_str = datetime.date.today().isoformat()
+        err_dir = self.evidence_dir / day_str / 'errors'
+        stamp = time.strftime('%H%M%S')
+        ms = int((time.time() % 1) * 1000)
+        tag = _sanitize_tag(label or reason, 'error')[:24]
+        stem = f'{stamp}_{ms:03d}-{tag}'
+        raw_rel = None
+        ann_rel = None
+        try:
+            err_dir.mkdir(parents=True, exist_ok=True)
+            if orig_raw is not None and getattr(orig_raw, 'ndim', 0) == 3 and orig_raw.size > 0:
+                raw_pic = np.ascontiguousarray(orig_raw.copy())
+                redact_preview_uid(raw_pic)
+                ok_raw, buf_raw = cv2.imencode('.jpg', raw_pic, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                if ok_raw:
+                    raw_path = err_dir / f'{stem}-raw.jpg'
+                    raw_path.write_bytes(buf_raw.tobytes())
+                    raw_rel = f'evidence/{day_str}/errors/{raw_path.name}'
+                ann_pic = raw_pic.copy()
+                _annotate_dry_run(ann_pic, 'ERROR', str(reason or label), prefix='DAILY-ERR')
+                ok_ann, buf_ann = cv2.imencode('.jpg', ann_pic, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok_ann:
+                    ann_path = err_dir / f'{stem}-ann.jpg'
+                    ann_path.write_bytes(buf_ann.tobytes())
+                    ann_rel = f'evidence/{day_str}/errors/{ann_path.name}'
+            meta = {
+                'time': round(time.time(), 3),
+                'reason': str(reason or ''),
+                'label': str(label or ''),
+                'layout': getattr(layout, 'label', ''),
+                'raw_file': raw_rel,
+                'ann_file': ann_rel,
+            }
+            (err_dir / f'{stem}.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
+        except OSError as exc:
+            self._warn_once('save error evidence failed', exc)
+        return raw_rel, ann_rel
+
     def on_daily_error(self, reason, *, label='', orig_raw=None, layout=None, now=None):
         try:
+            raw_rel, ann_rel = self._save_evidence_error(orig_raw, reason, label, layout, now=now)
             rel = None
-            if orig_raw is not None:
+            if orig_raw is not None and self.daily_trace_enabled(now):
                 def _draw(pic):
                     _annotate_dry_run(pic, 'ERROR', str(reason or label), prefix='DAILY-ERR')
                 rel = self._save_daily_frame(orig_raw, 'error', layout, overlay=_draw)
@@ -441,12 +525,142 @@ class DevTelemetry:
                 reason=str(reason or ''),
                 label=str(label or ''),
                 layout=getattr(layout, 'label', ''),
-                file=rel,
+                file=rel or ann_rel,
+                raw_file=raw_rel,
             )
-            return rel
+            return raw_rel or rel
         except Exception as exc:
             self._warn_once('on_daily_error failed', exc)
             return None
+
+    def record_ocr(self, roi_bgr, box, words, *, threshold=0.83, scale=1.0, elapsed_ms=None, now=None):
+        if not self.ocr_evidence_enabled():
+            return None
+        try:
+            now = time.monotonic() if now is None else now
+            x, y, r, b = (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
+            key = (x, y, r, b)
+            words_sig = tuple((str(s), int(wx), int(wy)) for s, wx, wy in (words or ()))
+            with self._lock:
+                prev = self._ocr_last.get(key)
+                if prev is not None and prev[0] == words_sig and (now - prev[1]) < self.ocr_dedup_sec:
+                    return None
+                self._ocr_last[key] = (words_sig, now)
+                self._ocr_seq += 1
+                seq = self._ocr_seq
+            self._prune_old_evidence(now)
+            day_str = datetime.date.today().isoformat()
+            ocr_dir = self.evidence_dir / day_str / 'ocr'
+            ocr_dir.mkdir(parents=True, exist_ok=True)
+            crop_rel = None
+            if roi_bgr is not None and getattr(roi_bgr, 'size', 0) > 0:
+                crop = np.ascontiguousarray(roi_bgr.copy())
+                if x < 300 and b > 670 and crop.ndim == 3:
+                    ch, cw = crop.shape[:2]
+                    crop[max(0, ch - 36):ch, :min(cw, 260)] = 0
+                ok, buf = cv2.imencode('.jpg', crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                if ok:
+                    stamp = time.strftime('%H%M%S')
+                    ms = int((time.time() % 1) * 1000)
+                    fname = f'{stamp}_{ms:03d}-{seq:05d}-{x}_{y}_{r}_{b}.jpg'
+                    (ocr_dir / fname).write_bytes(buf.tobytes())
+                    crop_rel = f'evidence/{day_str}/ocr/{fname}'
+            rec = {
+                'time': round(time.time(), 3),
+                'box': [x, y, r, b],
+                'threshold': float(threshold),
+                'scale': float(scale),
+                'words': [[str(s), int(wx), int(wy)] for s, wx, wy in (words or ())],
+                'crop': crop_rel,
+            }
+            if elapsed_ms is not None:
+                rec['elapsed_ms'] = round(float(elapsed_ms), 1)
+            self._append_line(ocr_dir / 'ocr.jsonl', json.dumps(rec, ensure_ascii=False, separators=(',', ':')), 20_000_000)
+            return crop_rel
+        except Exception as exc:
+            self._warn_once('record_ocr failed', exc)
+            return None
+
+    def attach_gui(self, panel, *, bus_dir=None, interval_ms=500):
+        """Publish GUI busy/idle state for dev_agent_daemon coexistence and honor pause requests."""
+        try:
+            from PySide6.QtCore import QTimer
+        except Exception:
+            return None
+        bdir = Path(bus_dir) if bus_dir else (self.runtime / 'agent_bus')
+        state_path = bdir / 'gui_state.json'
+        pause_req = bdir / 'gui_pause.request'
+
+        def _is_busy():
+            worker = getattr(panel, 'worker', None)
+            child = getattr(panel, 'child_control', None)
+            suite = getattr(panel, 'suite', None)
+            return bool(
+                getattr(panel, 'running', False)
+                or getattr(panel, 'entering', False)
+                or getattr(panel, 'brewing', False)
+                or getattr(panel, 'hotel_active', False)
+                or getattr(worker, 'preparing', False)
+                or getattr(worker, 'inventory_scanning', False)
+                or getattr(child, 'active', False)
+                or getattr(suite, 'running', False)
+            )
+
+        def _write_state():
+            try:
+                bdir.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    'pid': os.getpid(),
+                    'busy': _is_busy(),
+                    'running': bool(getattr(panel, 'running', False)),
+                    'entering': bool(getattr(panel, 'entering', False)),
+                    'brewing': bool(getattr(panel, 'brewing', False)),
+                    'updated_at': round(time.time(), 3),
+                }
+                tmp = state_path.with_suffix('.json.tmp')
+                tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+                os.replace(tmp, state_path)
+            except OSError:
+                pass
+
+        def _poll():
+            if pause_req.exists():
+                try:
+                    pause_req.unlink()
+                except OSError:
+                    pass
+                if _is_busy() and hasattr(panel, 'toggle'):
+                    try:
+                        panel.toggle()
+                    except Exception as exc:
+                        self._warn_once('gui auto-pause failed', exc)
+            _write_state()
+
+        def _cleanup():
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        timer = QTimer(panel)
+        timer.setInterval(int(interval_ms))
+        timer.timeout.connect(_poll)
+        timer.start()
+        if hasattr(panel, 'destroyed'):
+            panel.destroyed.connect(_cleanup)
+        self._gui_timer = timer
+        _write_state()
+        return timer
+
+
+def record_ocr_evidence(roi_bgr, box, words, *, threshold=0.83, scale=1.0, elapsed_ms=None):
+    global _ACTIVE_TELEMETRY
+    if os.environ.get('OKSP_OCR_EVIDENCE', '1') == '0':
+        return None
+    tel = _ACTIVE_TELEMETRY
+    if tel is None:
+        tel = DevTelemetry()
+    return tel.record_ocr(roi_bgr, box, words, threshold=threshold, scale=scale, elapsed_ms=elapsed_ms)
 
 
 def _annotate_dry_run(pic, move, label, *, pt=None, client_xy=None, prefix='DRY-RUN'):

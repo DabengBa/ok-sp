@@ -71,6 +71,64 @@ class DevAgentDaemonTests(unittest.TestCase):
         self.assertEqual(data['op'], 'ping')
         self.assertEqual(data['id'], 'sub1')
 
+    def test_gui_coexistence_gate_allows_idle_and_blocks_busy(self):
+        import time
+        from dev_agent_daemon import _ensure_gui_idle
+
+        # No gui_state.json -> allowed
+        self.assertIsNone(_ensure_gui_idle(self.bus, {'id': 'g1'}))
+        # Idle GUI -> allowed
+        _atomic_write_json(self.bus / 'gui_state.json', {'pid': 1, 'busy': False, 'updated_at': time.time()})
+        self.assertIsNone(_ensure_gui_idle(self.bus, {'id': 'g2'}))
+        # Busy GUI with auto_pause_gui=False -> blocked immediately
+        _atomic_write_json(self.bus / 'gui_state.json', {'pid': 1, 'busy': True, 'updated_at': time.time()})
+        blocked = _ensure_gui_idle(self.bus, {'id': 'g3', 'auto_pause_gui': False})
+        self.assertEqual(blocked['error'], 'gui_busy')
+        # Busy GUI with auto_pause_gui=True -> writes pause request then times out quickly
+        blocked2 = _ensure_gui_idle(self.bus, {'id': 'g4', 'auto_pause_gui': True}, wait_sec=0.3)
+        self.assertEqual(blocked2['error'], 'gui_busy')
+        self.assertTrue((self.bus / 'gui_pause.request').is_file())
+
+    def test_evidence_error_ocr_dedup_and_3day_pruning(self):
+        import datetime
+        from dev_telemetry import DevTelemetry
+
+        root = Path(self.tmp.name)
+        tel = DevTelemetry(root, evidence_retention_days=3, ocr_dedup_sec=2.0)
+        # 1. Error evidence saves clean raw + annotated + json even with daily_trace off
+        raw = np.full((720, 1280, 3), 80, dtype=np.uint8)
+        raw_rel = tel.on_daily_error('timeout_test', label='estate', orig_raw=raw)
+        self.assertIsNotNone(raw_rel)
+        day_dir = root / 'evidence' / datetime.date.today().isoformat()
+        err_files = list((day_dir / 'errors').glob('*'))
+        self.assertTrue(any(p.name.endswith('-raw.jpg') for p in err_files))
+        self.assertTrue(any(p.name.endswith('-ann.jpg') for p in err_files))
+        self.assertTrue(any(p.name.endswith('.json') for p in err_files))
+
+        # 2. OCR dedup: same ROI + same words within 2s is skipped; changed words or >2s saved
+        roi = np.full((40, 120, 3), 120, dtype=np.uint8)
+        c1 = tel.record_ocr(roi, (160, 50, 330, 102), [('当前可领取', 235, 76)], now=10.0)
+        c2 = tel.record_ocr(roi, (160, 50, 330, 102), [('当前可领取', 235, 76)], now=10.5)
+        c3 = tel.record_ocr(roi, (160, 50, 330, 102), [('04:58后可领取收益', 222, 76)], now=10.6)
+        c4 = tel.record_ocr(roi, (160, 50, 330, 102), [('04:58后可领取收益', 222, 76)], now=13.0)
+        self.assertIsNotNone(c1)
+        self.assertIsNone(c2)
+        self.assertIsNotNone(c3)
+        self.assertIsNotNone(c4)
+        jsonl_lines = (day_dir / 'ocr' / 'ocr.jsonl').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(jsonl_lines), 3)
+
+        # 3. 3-day pruning removes 4-day-old folder and keeps 2-day-old + today
+        today = datetime.date(2026, 12, 26)
+        old_dir = root / 'evidence' / '2026-12-22'
+        keep_dir = root / 'evidence' / '2026-12-24'
+        old_dir.mkdir(parents=True, exist_ok=True)
+        keep_dir.mkdir(parents=True, exist_ok=True)
+        removed = tel._prune_old_evidence(force=True, today=today)
+        self.assertGreaterEqual(removed, 1)
+        self.assertFalse(old_dir.exists())
+        self.assertTrue(keep_dir.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

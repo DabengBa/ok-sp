@@ -107,6 +107,7 @@ class Panel(Shell):
             self.telemetry=dev_telemetry.install(self.worker,RUNTIME)
         self.daily=Daily()
         self.daily.telemetry=self.telemetry
+        if self.telemetry:self.telemetry.attach_gui(self)
         self.entering=False
         self.coffee=Coffee()
         self.brewing=False
