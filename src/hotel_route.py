@@ -875,6 +875,9 @@ class PhoneEvent:
                 x,y=crest
                 rows=[row for row in rows if not (row[0] in ('随机事件','机事件','事件','件')
                       and abs(row[1]-x)<52 and abs(row[2]-y)<18)]
+            else:
+                rows=[row for row in rows if not (row[0] in ('机事件','事件','件')
+                      and 330<=row[1]<=410 and 245<=row[2]<=290)]
         elif sum(self.title(*row) for row in rows)!=1:return manual
         speaker=exit_row=None
         menu=[]

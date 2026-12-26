@@ -260,6 +260,19 @@ def timed_battle(g):
     return ''
 
 
+def timed_battle_ocr(g,v,img):
+    """Fallback when the left red sword icon blends into a dark ballroom wall."""
+    if (v is None or score(g,'clock')<.70 or score(g,'exit')<.90
+            or score(g,'boss_title')>.65 or score(g,'objective')<.60):
+        return '',None
+    line=''.join(w[0] for w in v.words(img,42,156,240,204,.80,2.5)).replace(' ','')
+    match=re.fullmatch(r'击败所有敌人[：:]?([0-9]{1,2}/[0-9]{1,2})',line)
+    if not match:return '',None
+    a,b=map(int,match[1].split('/'))
+    if 0<=a<b and b>1:return 'normal',(a,b)
+    return '',None
+
+
 def boss_health(g):
     # Width of the bright part of the bar, excluding trailing red damage.
     bar=g[50:55,447:834]
@@ -1046,6 +1059,9 @@ class Hotel:
         self.start_hits=0
         self.path.last=None
         kind=timed_battle(g)
+        ocr_count=None
+        if not kind and cfg.get('hotel_route'):
+            kind,ocr_count=timed_battle_ocr(g,v,img)
         if not kind:
             self.recheck_count=None
             self.hits=0
@@ -1071,7 +1087,7 @@ class Hotel:
             # A world challenge, a single target or a timer alone cannot arm it.
             if (cfg.get('hotel_route') and kind=='normal' and now<=self.crossed_until
                     and self.session_seen and not self.kind):
-                count=read_count(v,img)
+                count=ocr_count if ocr_count is not None else read_count(v,img)
                 sample=self.crossed_sample
                 self.crossed_sample=None
                 if count and count[1]>1 and count[0]<count[1]:
@@ -1083,7 +1099,7 @@ class Hotel:
             elif (cfg.get('hotel_route') and kind==self.kind=='normal' and self.count
                     and self.count[1]>1 and self.verified_until>=self.last_valid
                     and now-self.last_valid<=60):
-                count=read_count(v,img)
+                count=ocr_count if ocr_count is not None else read_count(v,img)
                 valid=count and count[1]==self.count[1] and self.count[0]<=count[0]<count[1]
                 if valid and now-self.last_valid<=16:
                     self.recheck_count=count

@@ -52,6 +52,18 @@ class HotelOcclusion(unittest.TestCase):
             with patch('hotel.score',side_effect=lambda g,k:dict(base,**changes)[k]):
                 self.assertEqual(timed_battle(None),'' if changes else 'normal')
 
+    def test_timed_battle_ocr_recovers_dark_wall_enemy_icon(self):
+        from hotel import timed_battle_ocr
+        base=dict(clock=.792,enemy=.399,exit=.958,objective=.691,boss_title=.014)
+        self.reader.words.return_value=[('击败所有敌人：6/24',110,180)]
+        with patch('hotel.score',side_effect=lambda g,k:base[k]):
+            self.assertEqual(timed_battle_ocr(None,self.reader,self.img),('normal',(6,24)))
+        with patch('hotel.score',side_effect=lambda g,k:dict(base,clock=.65)[k]):
+            self.assertEqual(timed_battle_ocr(None,self.reader,self.img),('',None))
+        self.reader.words.return_value=[('击败所有敌人：0/1',110,180)]
+        with patch('hotel.score',side_effect=lambda g,k:base[k]):
+            self.assertEqual(timed_battle_ocr(None,self.reader,self.img),('',None))
+
     def test_obscured_battle_keeps_progress_and_recovers_same_count(self):
         h=self.hotel
         battle=('战斗中',(),'')
