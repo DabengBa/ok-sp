@@ -35,6 +35,7 @@ import numpy as np
 from project_paths import ROOT
 
 DEFAULT_BUS_DIR = ROOT / 'runtime' / 'agent_bus'
+CHILD_BUS_DIR = ROOT / 'runtime' / 'agent_bus_child'
 
 
 def _atomic_write_json(path, payload):
@@ -537,6 +538,10 @@ HANDLERS = {
     'eval_vision': _exec_eval_vision,
     'action': _exec_action,
     'run_step': _exec_run_step,
+    'child_probe': None,
+    'child_tests': None,
+    'child_enable': None,
+    'child_daemon': None,
 }
 
 
@@ -570,9 +575,206 @@ def _f8_pressed():
         return False
 
 
-def _run_one_subprocess(cmd_path, res_path, timeout_sec):
+def _read_daemon_heartbeat(bus_dir, stale_sec=5.0):
+    path = Path(bus_dir) / 'daemon.json'
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    alive = (time.time() - float(data.get('alive_at', 0.0))) <= stale_sec
+    return dict(data, alive=alive)
+
+
+def _exec_child_probe(cmd, bus_dir):
+    import winreg
+    from ok.child_session import win_api
+    os_info = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows NT\CurrentVersion') as key:
+            for k in ('ProductName', 'EditionID', 'DisplayVersion', 'CurrentBuildNumber'):
+                try:
+                    os_info[k] = winreg.QueryValueEx(key, k)[0]
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    comtypes_ver = None
+    mstsc_ok = False
+    try:
+        import comtypes
+        comtypes_ver = getattr(comtypes, '__version__', 'installed')
+        from ok.ui.qt.child_session import rdp_view
+        mstsc_ok = bool(rdp_view._mstsc())
+    except Exception as exc:
+        comtypes_ver = f'error: {exc}'
+    in_child, in_child_reason = win_api.in_child_session()
+    cur_sid = win_api.current_session_id()
+    child_sid = win_api.child_session_id()
+    child_state = win_api.session_state(child_sid) if child_sid else ''
+    child_bus = Path(cmd.get('child_bus_dir') or CHILD_BUS_DIR)
+    return {
+        'ok': True,
+        'op': 'child_probe',
+        'os': os_info,
+        'is_enabled': bool(win_api.is_enabled()),
+        'is_elevated': bool(win_api.is_elevated()),
+        'current_session_id': cur_sid,
+        'in_child_session': bool(in_child),
+        'in_child_reason': in_child_reason,
+        'child_session_id': child_sid,
+        'child_session_state': child_state,
+        'comtypes': comtypes_ver,
+        'mstsc_ok': mstsc_ok,
+        'child_bus_dir': str(child_bus),
+        'child_daemon': _read_daemon_heartbeat(child_bus),
+    }
+
+
+def _exec_child_tests(cmd, bus_dir):
+    modules = cmd.get('modules') or [
+        'tests.test_child_control',
+        'tests.test_child_desktop',
+        'tests.test_child_game',
+        'tests.test_child_launch',
+        'tests.test_child_link',
+        'tests.test_child_startup',
+        'tests.test_child_window_panel',
+    ]
+    proc = subprocess.run(
+        [sys.executable, '-m', 'unittest', *modules],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=int(cmd.get('test_timeout', 90)),
+    )
+    combined = (proc.stderr or '') + ('\n' + proc.stdout if proc.stdout else '')
+    lines = [ln for ln in combined.splitlines() if ln.strip()]
+    return {
+        'ok': proc.returncode == 0,
+        'op': 'child_tests',
+        'returncode': proc.returncode,
+        'modules': modules,
+        'tail': lines[-25:],
+    }
+
+
+def _exec_child_enable(cmd, bus_dir):
+    from ok.child_session import win_api
+    before = bool(win_api.is_enabled())
+    if not before:
+        if not win_api.is_elevated():
+            return {'ok': False, 'op': 'child_enable', 'error': 'not_elevated', 'before': before, 'after': before}
+        win_api.enable(True)
+    after = bool(win_api.is_enabled())
+    return {'ok': after, 'op': 'child_enable', 'before': before, 'after': after}
+
+
+def _exec_child_daemon(cmd, bus_dir):
+    action = str(cmd.get('action', 'status')).strip().lower()
+    child_bus = Path(cmd.get('child_bus_dir') or CHILD_BUS_DIR)
+    child_bus.mkdir(parents=True, exist_ok=True)
+    if action == 'status':
+        hb = _read_daemon_heartbeat(child_bus)
+        return {'ok': True, 'op': 'child_daemon', 'action': 'status', 'child_bus_dir': str(child_bus), 'daemon': hb}
+    if action == 'stop':
+        stop_file = child_bus / 'stop.request'
+        stop_file.write_text(str(cmd.get('id', 'stop')), encoding='utf-8')
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            hb = _read_daemon_heartbeat(child_bus, stale_sec=2.0)
+            if not hb or not hb.get('alive'):
+                stop_file.unlink(missing_ok=True)
+                return {'ok': True, 'op': 'child_daemon', 'action': 'stop', 'stopped': True}
+            time.sleep(0.2)
+        return {'ok': False, 'op': 'child_daemon', 'action': 'stop', 'stopped': False, 'error': 'stop_timeout'}
+    if action == 'start':
+        hb = _read_daemon_heartbeat(child_bus)
+        if hb and hb.get('alive'):
+            return {'ok': True, 'op': 'child_daemon', 'action': 'start', 'already_running': True, 'daemon': hb}
+        import uuid
+        import pythoncom
+        import win32api
+        from win32com.client import Dispatch
+        from ok.child_session import win_api
+        from child_launch import INTERACTIVE_TOKEN, CREATE_ONLY, USE_SESSION_ID, _check
+        child_id = int(cmd.get('child_session_id') or win_api.child_session_id() or 0)
+        if not child_id:
+            return {'ok': False, 'op': 'child_daemon', 'action': 'start', 'error': 'no_active_child_session'}
+        user = win32api.GetUserNameEx(2)
+        exe = Path(sys.executable).with_name('pythonw.exe')
+        if not exe.is_file():
+            exe = Path(sys.executable)
+        args = [str(Path(__file__).resolve()), '--bus-dir', str(child_bus)]
+        (child_bus / 'stop.request').unlink(missing_ok=True)
+        pythoncom.CoInitialize()
+        try:
+            _check(win_api, child_id, user)
+            service = Dispatch('Schedule.Service')
+            service.Connect()
+            folder = service.GetFolder('\\')
+            task = service.NewTask(0)
+            task.RegistrationInfo.Description = 'OK-SP Dev Agent Daemon (Child Session)'
+            task.Principal.UserId = user
+            task.Principal.LogonType = INTERACTIVE_TOKEN
+            task.Principal.RunLevel = 1 if win_api.is_elevated() else 0
+            task.Settings.StartWhenAvailable = False
+            task.Settings.ExecutionTimeLimit = 'PT0S'
+            task.Settings.DisallowStartIfOnBatteries = False
+            task.Settings.StopIfGoingOnBatteries = False
+            act = task.Actions.Create(0)
+            act.Path = str(exe)
+            act.Arguments = subprocess.list2cmdline(args)
+            act.WorkingDirectory = str(ROOT)
+            name = 'OK-SP-DevChild-' + uuid.uuid4().hex
+            registered = folder.RegisterTaskDefinition(name, task, CREATE_ONLY, user, None, INTERACTIVE_TOKEN)
+            try:
+                registered.RunEx(None, USE_SESSION_ID, child_id, user)
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    hb = _read_daemon_heartbeat(child_bus)
+                    if hb and hb.get('alive'):
+                        return {
+                            'ok': True,
+                            'op': 'child_daemon',
+                            'action': 'start',
+                            'child_session_id': child_id,
+                            'child_bus_dir': str(child_bus),
+                            'daemon': hb,
+                        }
+                    time.sleep(0.2)
+                return {'ok': False, 'op': 'child_daemon', 'action': 'start', 'error': 'child_daemon_heartbeat_timeout'}
+            finally:
+                try:
+                    folder.DeleteTask(name, 0)
+                except Exception:
+                    pass
+        finally:
+            pythoncom.CoUninitialize()
+    return {'ok': False, 'op': 'child_daemon', 'error': f'unsupported_action: {action}'}
+
+
+HANDLERS['child_probe'] = _exec_child_probe
+HANDLERS['child_tests'] = _exec_child_tests
+HANDLERS['child_enable'] = _exec_child_enable
+HANDLERS['child_daemon'] = _exec_child_daemon
+
+
+def _run_one_subprocess(cmd_path, res_path, timeout_sec, bus_dir=DEFAULT_BUS_DIR):
     proc = subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), '--exec', str(cmd_path), '--out', str(res_path)],
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            '--bus-dir',
+            str(bus_dir),
+            '--exec',
+            str(cmd_path),
+            '--out',
+            str(res_path),
+        ],
         cwd=str(ROOT),
     )
     deadline = time.monotonic() + max(5.0, float(timeout_sec))
@@ -604,7 +806,12 @@ def run_daemon(bus_dir=DEFAULT_BUS_DIR, poll_sec=0.15):
     print(f'[dev_agent_daemon] PID={os.getpid()} listening on {bus_dir}')
     print('[dev_agent_daemon] Hot-reload enabled (fresh subprocess per command). Press F8 to abort a step, Ctrl+C to quit.')
     try:
+        stop_file = bus_dir / 'stop.request'
         while True:
+            if stop_file.exists():
+                stop_file.unlink(missing_ok=True)
+                print('[dev_agent_daemon] Stop requested via stop.request.')
+                break
             now = time.time()
             if now - last_hb >= 1.0:
                 last_hb = now
@@ -633,7 +840,7 @@ def run_daemon(bus_dir=DEFAULT_BUS_DIR, poll_sec=0.15):
                     'busy': True,
                     'last_cmd': cmd_id,
                 })
-                err = _run_one_subprocess(cmd_path, res_path, timeout_sec)
+                err = _run_one_subprocess(cmd_path, res_path, timeout_sec, bus_dir=bus_dir)
                 if err and not res_path.exists():
                     _atomic_write_json(res_path, {'ok': False, 'id': cmd_id, 'op': raw_cmd.get('op', ''), 'error': err})
                 cmd_path.unlink(missing_ok=True)
