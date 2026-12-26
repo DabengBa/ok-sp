@@ -121,6 +121,11 @@ def room_objective(g,v,img):
     # A different letter can still correlate with the border of the F template.
     if stage=='start' and interaction_label()!='F':
         return 'start' if interaction_badge(img,v) else 'lobby'
+    if stage=='cards' and v is not None:
+        if selecting(v,img)=='催化剂重塑':return 'recast'
+        if g is not None and match_route(g,'recast') and any(
+                '请选择1个催化剂进行重塑' in t for t,_,_ in v.words(img,500,15,780,70,.70,2.0)):
+            return 'recast'
     if v is None or stage not in ('','lobby','approach'):return stage
     if not stage:
         # Changing tier/rank or bright scenery can spoil the level template.
