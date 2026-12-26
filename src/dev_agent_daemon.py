@@ -875,6 +875,7 @@ def _exec_run_hotel(cmd, bus_dir):
     worker.thread.start()
     worker.configure(cfg, live=True)
 
+    cancel_file = bus_dir / f'cancel_{tag}.request'
     next_snap = t0 + snap_interval
     stop_reason = 'duration_elapsed'
     try:
@@ -882,6 +883,10 @@ def _exec_run_hotel(cmd, bus_dir):
             app.processEvents()
             if halted_msg:
                 stop_reason = 'halted'
+                break
+            if cancel_file.exists():
+                cancel_file.unlink(missing_ok=True)
+                stop_reason = 'cancelled'
                 break
             if _f8_pressed():
                 stop_reason = 'f8'

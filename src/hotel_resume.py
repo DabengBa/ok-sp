@@ -7,8 +7,8 @@ from vision import Seen
 import detail_log
 
 SEARCH_TIMEOUT=10.
-CROSSING_TIMEOUT=20.
-CROSSING_LIMIT=30.
+CROSSING_TIMEOUT=30.
+CROSSING_LIMIT=40.
 PROGRESS_WINDOW=5.
 PAUSE_LABEL=PREFIX+'找门或过门超时 · 打开暂停菜单'
 
@@ -281,7 +281,7 @@ class DoorRecovery:
         # Both saving and renewing can include a long loading screen.
         # An already verified save button can still wait up to ten seconds
         # for the user's cursor to become idle. Its position is rechecked.
-        if first:self.deadline=now+(20 if key=='pause' else 60)
+        if first:self.deadline=now+(20 if key=='pause' else 90)
 
     def same_menu_point(self,v,img):
         if self.phase=='save':

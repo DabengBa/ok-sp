@@ -88,9 +88,13 @@ def same_door_view(previous,current,reader=None):
         from hotel import door_objective,timed_battle
         if not reader or timed_battle(g) or not door_objective(reader,current,g):return False
     delta=cv2.absdiff(cv2.cvtColor(previous,cv2.COLOR_BGR2GRAY),g)
-    return (delta[88:222,20:220].mean()<3 and delta[196:214,48:210].mean()<3
-            and delta[40:465,825:1210].mean()<4 and delta[16:470,24:1256].mean()<5
-            and delta[225:440,30:275].mean()<5)
+    still=(delta[88:222,20:220].mean()<3 and delta[196:214,48:210].mean()<3
+           and delta[40:465,825:1210].mean()<4 and delta[16:470,24:1256].mean()<5)
+    if not still:return False
+    if delta[225:440,30:275].mean()<5:return True
+    # Inside the shop the merchant maid idles in the left panel; allow it
+    # only when the rest of the room stayed still and her table prompt shows.
+    return bool(reader and any(t=='恢复生命值' for t,_,_ in reader.words(current,240,255,862,412,.70,1.0)))
 
 
 class HotelNavigation:
@@ -559,8 +563,12 @@ class Worker(QObject):
                         # A desk or a room has no access to the world settings menu.
                         # Do not mark this takeover as a successful settings check.
                         from hotel_entry import at_desk
-                        if (battle or room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY))
-                                or (not setup.history and at_desk(small,vision))):
+                        from hotel import score as hotel_score
+                        sg=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+                        if (battle or room(sg)
+                                or (not setup.history and (at_desk(small,vision)
+                                    or (hotel_score(sg,'progress')<.3 and hotel_score(sg,'exit')<.3
+                                        and hotel.phone.phone_crest(small,sg))))):
                             hotel_takeover=True
                             need_setup=False
                             setup_wait=None
@@ -779,8 +787,10 @@ class Worker(QObject):
                             continue
                         if bg and seen.action=='click' and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_card)
+                    phone_click=(hotel_on and not battle and hotel.stage=='phone'
+                                 and seen.action=='click' and bool(hotel.phone.pending))
                     recovering=hotel_on and (hotel.recovery.phase or seen.label==PAUSE_LABEL)
-                    frame_limit=NAV_RECHECK_MAX if recovering else .85
+                    frame_limit=NAV_RECHECK_MAX if (recovering or phone_click) else .85
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
                     if not stable or (not nav and CLOCK()-stamp>frame_limit):
                         reason='窗口或前台状态变化' if not stable else f'整帧门 {frame_limit:.2f}s'
@@ -838,7 +848,7 @@ class Worker(QObject):
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
-                        limit=battle_limit if battle else NAV_RECHECK_MAX if recovering else HOTEL_ACTION_TTL
+                        limit=battle_limit if battle else NAV_RECHECK_MAX if (recovering or phone_click) else HOTEL_ACTION_TTL
                         fresh=bool(card_move) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if seen.action and not fresh:

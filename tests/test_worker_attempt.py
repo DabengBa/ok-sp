@@ -92,6 +92,19 @@ class WorkerPressed(unittest.TestCase):
             room.return_value='lobby'
             self.assertFalse(worker.same_door_view(im,im))
 
+    def test_same_door_view_allows_idle_shop_npc_with_healing_prompt(self):
+        from unittest.mock import MagicMock
+        import worker
+        im=np.zeros((720,1280,3),np.uint8)
+        fresh=im.copy()
+        fresh[240:420,40:250]=40
+        reader=MagicMock()
+        reader.words.return_value=[('恢复生命值',310,293)]
+        with patch('worker.room',return_value='doors'):
+            self.assertTrue(worker.same_door_view(im,fresh,reader))
+            reader.words.return_value=[]
+            self.assertFalse(worker.same_door_view(im,fresh,reader))
+
     def test_alt_tab_rechecks_unpressed_cue_without_repeating_a_sent_one(self):
         from tests.test_defense import hud
         for hotel in (False,True):

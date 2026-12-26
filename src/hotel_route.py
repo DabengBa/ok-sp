@@ -15,7 +15,7 @@ with np.load(ASSETS / 'hotel_route.npz',allow_pickle=False) as archive:
 PREFIX='希尔伯特旅馆 · '
 DOORS={'normal':'普通战斗','hard':'困难战斗','final':'首领战斗','supply':'补给商店','event':'随机事件'}
 CAPTIONS={name:kind for kind,name in DOORS.items()}
-CAPTIONS.update({'战斗':'normal','精英战斗':'hard','战斗困难':'hard'})
+CAPTIONS.update({'战斗':'normal','精英战斗':'hard','战斗困难':'hard','战斗·困难':'hard','战斗-困难':'hard'})
 # Route waits have no outer deadline. Turn a long wait into a manual prompt
 # instead of polling silently forever.
 WAIT_TIMEOUT=3.
@@ -166,7 +166,7 @@ def _marker_hits(roi,templates):
             _,q,_,(u,v)=cv2.minMaxLoc(scores)
             if q<.60:break
             yield kind,t,q,u,v
-            if kind not in ('normal','hard') or q<.73:break
+            if kind not in ('normal','hard'):break
             radius=len(t)
             scores[max(0,v-radius):v+radius+1,max(0,u-radius):u+radius+1]=-1
 
@@ -471,7 +471,7 @@ def supply_caption(g,x,y,size,crest_score=0.):
 def supply_door(g,roi,x0=15,y0=0):
     # A grapple prompt can partially cover the crest. Require the caption
     # and a luminous supply glyph immediately above that same caption.
-    for width in (56,42,52,59):
+    for width in (56,42,52,59,64):
         caption=cv2.resize(T['supply_text'],(width,round(width*15/42)))
         _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,caption,cv2.TM_CCOEFF_NORMED))
         x,y=u+x0+width//2,v+y0-round(12*width/42)
@@ -548,16 +548,17 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
         if kind=='supply' and q>=.68 and supply_caption(g,u+15+len(t)//2,v+len(t)//2,len(t),q):
             options.append((list(DOORS).index(kind),-q,u+15+len(t)//2,v+len(t)//2,kind))
             continue
-        if q<.73:
-            if kind not in ('normal','hard') or q<.60:continue
-            text=g[v+len(t):v+len(t)+24,u:u+len(t)+30]
-            if cv2.minMaxLoc(cv2.matchTemplate(text,T['battle_text'],cv2.TM_CCOEFF_NORMED))[1]<.72:continue
         size=len(t)
         x,y=u+15+size//2,v+size//2
         icon=img[v:v+size,u+15:u+15+size]
         light=roi[v:v+size,u:u+size]>130
         if light.sum()<size*size*.15:continue
         b,_,r=icon[light].mean(axis=0)
+        if q<.73:
+            if kind not in ('normal','hard') or q<.60:continue
+            text=g[v+size:v+size+24,u:u+size+30]
+            if (cv2.minMaxLoc(cv2.matchTemplate(text,T['battle_text'],cv2.TM_CCOEFF_NORMED))[1]<.72
+                    and not (b>=r and battle_caption(g,x,y,size)=='normal')):continue
         if kind=='final' and (q<.80 or not 4<r-b<40):continue
         # Across the ballroom the crown is only 14–19 pixels wide. Lamps
         # can resemble it, so also require 战斗 below the distant crest.
@@ -610,6 +611,11 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
                 kind=CAPTIONS[text]
                 options.append((list(DOORS).index(kind),0,x,y-22,kind))
         if not options:return None
+    if focus in ('normal','hard','final','supply'):
+        focused=[o for o in options if o[-1]==focus]
+        if focused:
+            _,_,x,y,kind=min(focused)
+            return kind,x,y
     _,_,x,y,kind=min(options)
     return kind,x,y
 
@@ -885,7 +891,8 @@ class PhoneEvent:
         if not speaker or len(line)<(2 if guest else 5):
             return Seen(PREFIX+'随机事件 · 等待完整对白')
         quiz_intro=guest=='主持人' and line==self.QUIZ_INTRO and not exit_row
-        if not menu and not quiz_intro and any(s in line for s in self.BLOCKED):return manual
+        meal_intro=speaker=='地狱厨神' and line==self.MENU_LINE and not exit_row
+        if not menu and not quiz_intro and not meal_intro and any(s in line for s in self.BLOCKED):return manual
         if menu:
             if self.chosen or exit_row:return manual
             choices=tuple(row[0] for row in menu)
@@ -962,6 +969,7 @@ class Route:
     def __init__(self,build=None):
         self.build=build or HotelBuild()
         self.background=False
+        self.bg_no_yaw=False
         self.grapple_enabled=False
         self.grapple_floors=set()
         self.vendor=False
@@ -1116,7 +1124,7 @@ class Route:
             return self.wait('选门无进展，请手动过门')
         # A golden threshold is shared by all doors. It can only complete
         # a verified approach, never decide which room to enter.
-        geometry=self.inside_shop or (self.approaching and self.focus_kind in ('normal','hard','final','supply'))
+        geometry=self.inside_shop or (self.approaching and self.focus_kind in ('normal','hard','final','supply','event'))
         if (self.background and floor in (3,9) and not self.vendor and not self.inside_shop
                 and self.focus_kind in ('','supply') and now>=self.recover_at and self.leaf_steps<3):
             centre=supply_opening(img)
@@ -1238,6 +1246,16 @@ class Route:
         else:
             self.uncover_anchor=None
         target=None if covered and self.uncover_steps<UNCOVER_LIMIT else combat_target(raw,img,g,reader,floor)
+        # Pre-boss floors (e.g. 6/8 or 10/12) can offer only a verified
+        # 随机事件 doorway after scanning confirms no battle door is visible.
+        if (not target and raw and raw[0]=='event' and not covered and not shifted and not lost_left
+                and floor in (6,10) and self.searches>=2 and 100<=raw[2]<=340
+                and self.focus_kind in ('','event') and not self.inside_shop and not self.vendor
+                and reader is not None):
+            ev_labels=reader.words(img,max(0,raw[1]-65),max(0,raw[2]),
+                                   min(1280,raw[1]+65),min(720,raw[2]+55),.75,1.5)
+            if any(t=='随机事件' and abs(u-raw[1])<45 and abs(v-(raw[2]+22))<24 for t,u,v in ev_labels):
+                target=raw
         if not target and (covered or shifted or lost_left):
             self.cross_until=0.
             self.door_hint=None
@@ -1381,6 +1399,7 @@ class Route:
                 return result
         if self.background and self.static_views>=2:
             self.stale_turns=2
+            self.bg_no_yaw=True
         self.search_view=None
         self.static_views=0
         self.cross_until=0.
@@ -1403,6 +1422,9 @@ class Route:
             if turning:
                 unchanged=abs(x-aim-(old[0]-640))<6 and abs(y-old[1])<6
                 self.stale_turns=self.stale_turns+1 if unchanged else 0
+                if self.background:
+                    if self.stale_turns>=2:self.bg_no_yaw=True
+                    elif not unchanged:self.bg_no_yaw=False
             better=error<abs(old[0]-640)-5 if turning or action in ('left','right') else abs(y-old[1])>3
             self.stalls=0 if better else self.stalls+1
         label=DOORS[kind]+'门'
@@ -1417,13 +1439,16 @@ class Route:
         # Match its interaction text, never activate it. Recheck both the
         # table and the same exit before each bounded step to its right.
         if (self.background and self.approaching and self.walks>=2 and self.stalls>=2
-                and self.sidesteps<3 and kind in ('normal','hard','final')
-                and 135<=y and 0<=x-aim<=(95 if y>=185 else 85) and healing_prompt(img,reader)):
+                and self.sidesteps<3 and kind in ('normal','hard','final') and 135<=y
+                and ((0<=x-aim<=(95 if y>=185 else 85) and healing_prompt(img,reader))
+                     or (error<=55 and reader is not None
+                         and any(t=='恢复生命值' for t,_,_ in reader.words(img,240,255,862,412,.70,1.0))))):
             return self.propose('sidestep_table_'+kind,'向右绕过回血桌',(x,y),'right')
+        no_yaw=self.stale_turns>=2 or (self.background and self.bg_no_yaw)
         if self.stalls>=4:
             # A table can block lateral alignment before the first walk.
             # Back off once, never interact, and read the crest again.
-            if (self.background and not self.backed_from_table and self.stale_turns>=2
+            if (self.background and not self.backed_from_table and no_yaw
                     and self.align_steps>=2 and kind in ('normal','hard','final')
                     and y>=135 and error>95 and healing_prompt(img,reader)):
                 return self.propose('back_from_table','后退避开回血桌，重新对准'+label,(x,y),'back')
@@ -1438,7 +1463,7 @@ class Route:
         # shifts towards the shoulder. Defer small corrections until closer.
         if self.background and y>=135:
             tolerance=max(tolerance,95 if y>=185 else 85)
-        if self.background and self.stale_turns>=2:
+        if self.background and no_yaw:
             # A minimum strafe can move the marker by over 100px. Advance
             # when it is already within the opening instead of oscillating.
             tolerance=max(tolerance,72 if y<135 else 58)
@@ -1456,7 +1481,7 @@ class Route:
             # Some clients ignore posted mouse motion. Use the same two-frame
             # door check and a short A/D step, only while the marker is visible.
             avoid_yaw=self.uncover_steps and kind=='normal' and x<aim and y>190 and not self.approaching
-            if (self.stale_turns>=2 or avoid_yaw) and 36<error<530 and self.align_steps<(14 if near else 10):
+            if (no_yaw or avoid_yaw) and 36<error<530 and self.align_steps<(14 if near else 10):
                 return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'left' if x<aim else 'right')
             return self.propose(kind,'对准'+label,(640+x-aim,y),'turn_left' if x<aim else 'turn_right')
         return self.propose(kind,'走向'+label,(x,y),'walk')
@@ -1665,6 +1690,8 @@ class Route:
                 self.cross_steps+=1
                 self.cross_until=0.
                 self.recover_at=now+1.25
+                self.approaching=True
+                if not self.focus_kind and self.door_hint:self.focus_kind=self.door_hint[0]
             elif name in ('retreat','bypass'):
                 self.back_steps+=1
                 self.reposition_steps+=1

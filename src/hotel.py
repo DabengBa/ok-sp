@@ -180,11 +180,11 @@ def room_objective(g,v,img):
 
 def finish_objective(v,img):
     # The optional stamina chest is present in earlier rooms too.
+    # Check the small final-room fraction before the wider objective text.
     if v is None:return False
-    if not any(t in ('交互后结算本局','交五后结算本局') for t,_,_ in v.words(img,23,145,326,227,.75,2)):
-        return False
     progress=''.join(t for t,_,_ in v.words(img,19,95,106,128,.75,2.5))
-    return progress in ('8/8','12/12')
+    if progress not in ('8/8','12/12'):return False
+    return any(t in ('交互后结算本局','交五后结算本局') for t,_,_ in v.words(img,23,145,326,227,.75,2))
 
 
 def at_checkout(stage,g,v,img):
@@ -214,6 +214,13 @@ def door_objective(v,img,g):
         strip=g[y-4:y+h+4,x+w//2-4:x+w+4]
         _,q,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(strip,tail,cv2.TM_CCOEFF_NORMED))
         return q>.78 and strip[dy:dy+h,dx:dx+tail.shape[1]].std()>.55*tail.std()
+    # Inside the shop the floating 补给商店 sign can also cover the middle
+    # of the objective line while both ends remain visible. Confirm via the
+    # room HUD and the shop's healing table prompt independently (after a
+    # sidestep the prompt shifts left of the centred table-avoidance box).
+    if (line.startswith('选') and line.endswith('一房间') and quality>.45
+            and score(g,'exit')>.75 and score(g,'level')>.60 and not timed_battle(g)):
+        return any(t=='恢复生命值' for t,_,_ in v.words(img,240,255,862,412,.70,1.0))
     return False
 
 
@@ -835,8 +842,10 @@ class Hotel:
                     # Loading the saved room is not time spent walking to its chest.
                     self.chest.reset_room()
                 attempted=self.route.grapple_floors
+                bg_no_yaw=self.route.bg_no_yaw
                 self.route=Route(self.route.build)
                 self.route.grapple_floors=attempted
+                self.route.bg_no_yaw=bg_no_yaw
                 self.path=Approach()
                 self.started=False
                 self.start_attempts=self.start_hits=0
@@ -893,10 +902,15 @@ class Hotel:
                 self.route.interrupt()
                 return Seen(PREFIX+'战斗画面被遮挡，等待恢复')
             self.recheck_count=None
+            objective_ok=None
+            def has_door_objective():
+                nonlocal objective_ok
+                if objective_ok is None:objective_ok=door_objective(v,img,g)
+                return objective_ok
             if stage in ('lobby','buy') and cfg.get('hotel_route') and (
-                    score(g,'doors')>.74 or door_objective(v,img,g)):
+                    score(g,'doors')>.74 or has_door_objective()):
                 stage='shop_exit' if stage=='buy' else 'doors'
-            if not stage and cfg.get('hotel_route') and score(g,'level')>.76 and door_objective(v,img,g):
+            if not stage and cfg.get('hotel_route') and score(g,'level')>.76 and has_door_objective():
                 stage='doors'
             if stage not in ('doors','shop_exit'):self.recovery.interrupt()
             # A chest can replace the door objective text while keeping the
@@ -911,7 +925,7 @@ class Hotel:
                         and self.chest.floor and not self.chest.final_room and self.chest.turns>=2 and v is not None
                         and chest.label.endswith('寻找住宿激励') and not timed_battle(g)):
                     floor=int(self.chest.floor.split('/')[0])
-                    recovery=self.recovery.watch(floor,score(g,'doors')>.80 or door_objective(v,img,g),
+                    recovery=self.recovery.watch(floor,score(g,'doors')>.80 or has_door_objective(),
                         now,reader=v,img=img,entry=self.entry.setup.context if self.entry.clicked else None)
                     if recovery:return recovery
                 elif not chest.label.endswith('等待画面更新'):
@@ -984,7 +998,7 @@ class Hotel:
                     shop=self.route.inside_shop or stage=='shop_exit'
                     recovery=self.recovery.watch(self.route.observed_floor,
                         not timed_battle(g) and
-                        ((not shop and score(g,'doors')>.80) or door_objective(v,img,g)),now,
+                        ((not shop and score(g,'doors')>.80) or has_door_objective()),now,
                         approaching=self.route.observed_marker,progress=self.route.door_progress,reader=v,img=img,
                         entry=self.entry.setup.context if self.entry.clicked else None)
                     if recovery:return recovery

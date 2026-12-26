@@ -1596,6 +1596,125 @@ class HotelRecovery(unittest.TestCase):
             self.assertFalse(self.observe(1.,('战斗中',(),'')).action)
             self.assertTrue(self.hotel.attack_blocked)
 
+    def test_bg_no_yaw_persists_across_reset_and_reacquire(self):
+        r=Route()
+        r.background=True
+        g=draw('floor2')
+        with patch('hotel_route.doorway',return_value=('normal',345,267)):
+            for i in range(2):
+                for t in (i,i+.25):s=r.observe(self.img,g,'doors',t)
+                self.assertEqual(s.action,'turn_left')
+                r.record(s.action,i+.4)
+            for t in (2.,2.25):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual(s.action,'left')
+            self.assertTrue(r.bg_no_yaw)
+        # Reacquiring after a lost marker clears stale_turns, not bg_no_yaw.
+        with patch('hotel_route.doorway',return_value=None),patch('hotel_route.threshold_center',return_value=None):
+            for t in (3.,4.6):r.observe(self.img,g,'doors',t)
+        self.assertEqual((r.focus_kind,r.stale_turns,r.bg_no_yaw),('',0,True))
+        with patch('hotel_route.doorway',return_value=('hard',830,267)):
+            for t in (5.,5.25):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual(s.action,'right')
+        # reset_door (e.g. floor transition) must also keep session bg_no_yaw.
+        r.reset_door()
+        self.assertTrue(r.bg_no_yaw)
+        with patch('hotel_route.doorway',return_value=('hard',830,267)):
+            for t in (6.,6.25):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual(s.action,'right')
+
+    def test_doorway_preserves_locked_focus_with_two_battle_doors(self):
+        from hotel_route import doorway
+        g=draw()
+        t=T['normal_small']
+        h,w=t.shape
+        for x in (330,680):
+            g[250:250+h,x:x+w]=t
+            g[250+h:256+h,x:x+w]=230
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        with patch('hotel_route.battle_caption',side_effect=lambda _,x,__,___:'normal' if x<500 else 'hard'):
+            self.assertEqual(doorway(img,g,None)[0],'normal')
+            self.assertEqual(doorway(img,g,None,focus='normal')[0],'normal')
+            self.assertEqual(doorway(img,g,None,focus='hard')[0],'hard')
+
+    def test_dotted_hard_caption_fallback_and_closeup_supply_width(self):
+        from hotel_route import CAPTIONS,doorway,supply_door
+        self.assertEqual(CAPTIONS.get('战斗·困难'),'hard')
+        self.assertEqual(CAPTIONS.get('战斗-困难'),'hard')
+        g=draw()
+        g[0:20,545:575]=220
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        self.reader.words.return_value=[('战斗·困难',560,30)]
+        self.assertEqual(doorway(img,g,self.reader),('hard',560,8))
+        sg=draw()
+        cap=cv2.resize(T['supply_text'],(64,round(64*15/42)))
+        sg[71:71+cap.shape[0],522:522+64]=cap
+        crest=next(patch for k,patch in __import__('hotel_route').MARKERS if k=='supply' and len(patch)==27)
+        sg[53-13:53+14,554-13:554+14]=crest
+        hit=supply_door(sg,sg[:370,15:1265])
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0],'supply')
+
+    def test_shop_sign_obscures_middle_of_door_objective_needs_healing_prompt(self):
+        import hotel
+        for key in ('doors','progress','level','exit','key'):
+            x,y=hotel.T['xy_'+key]
+            t=hotel.T[key]
+            h,w=t.shape
+            self.g[y:y+h,x:x+w]=t
+        for sample in ('选择补翁邀店一房间','选摔綸店一房间'):
+            def fake_words(img,x0,*args,text=sample):
+                if x0==33:return [(text,126,202)]
+                if x0==240:return [('恢复生命值',370,290)]
+                return []
+            self.reader.words.side_effect=fake_words
+            self.assertTrue(hotel.door_objective(self.reader,self.img,self.g))
+        self.reader.words.side_effect=lambda img,x0,*args:[('选择补翁邀店一房间',126,202)] if x0==33 else []
+        self.assertFalse(hotel.door_objective(self.reader,self.img,self.g))
+        self.reader.words.side_effect=fake_words
+        with patch('hotel.timed_battle',return_value='battle'):
+            self.assertFalse(hotel.door_objective(self.reader,self.img,self.g))
+
+    def test_preboss_event_door_fallback_requires_scan_and_caption(self):
+        r=Route()
+        g=draw('floor6')
+        self.reader.words.side_effect=lambda img,x0,*a:[('6/8',50,111)] if x0==19 else [('随机事件',744,311)]
+        with patch('hotel_route.doorway',return_value=('event',744,289)), \
+                patch('hotel_route.combat_target',return_value=None):
+            for t in (0,.25):s=r.observe(self.img,g,'doors',t,self.reader)
+            self.assertEqual(s.action,'turn_right')
+            self.assertIn('寻找门标',s.label)
+            r.searches=2
+            r.last=None
+            for t in (1.,1.25):s=r.observe(self.img,g,'doors',t,self.reader)
+            self.assertEqual(s.action,'turn_right')
+            self.assertIn('随机事件门',s.label)
+
+    def test_marker_hits_keeps_three_peaks_below_point_seven_three(self):
+        from hotel_route import _marker_hits
+        g=draw()
+        t=T['normal_small']
+        h,w=t.shape
+        g[100:100+h,200:200+w]=t
+        g[100:100+h,500:500+w]=t
+        noisy=cv2.addWeighted(g,.65,np.full_like(g,128),.35,0)
+        hits=list(_marker_hits(noisy,[('normal',t)]))
+        self.assertGreaterEqual(len(hits),2)
+
+    def test_phone_event_allows_chef_menu_intro_without_buttons(self):
+        from hotel_route import PhoneEvent
+        pe=PhoneEvent()
+        pe.floor=7
+        pe.visible=True
+        def words(img,x0,*args):
+            if x0==477:return [('随机事件',546,256)]
+            if x0==19:return [('7/8',45,103)]
+            if x0==330:return [('随机事件',546,256),('地狱厨神',430,567),(PhoneEvent.MENU_LINE,650,595)]
+            return []
+        self.reader.words.side_effect=words
+        pe.observe(self.img,draw(),self.reader,1.)
+        s=pe.observe(self.img,draw(),self.reader,1.4)
+        self.assertEqual((s.action,s.label),('click','希尔伯特旅馆 · 继续事件对白'))
+
 
 class HotelSetupTests(unittest.TestCase):
     def test_hotel_tab_retry_is_bounded_and_rechecks_tile(self):

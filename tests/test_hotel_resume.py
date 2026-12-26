@@ -146,15 +146,15 @@ class RecoveryTests(unittest.TestCase):
 
     def test_flickering_fraction_keeps_deadline_not_permission_to_escape(self):
         r=DoorRecovery()
-        for t in range(20):
+        for t in range(30):
             self.assertIsNone(r.watch(3,True,t,approaching=True))
             self.assertIsNone(r.watch(None,True,t+.4))
-        self.assertFalse(r.watch(3,True,20).action)
-        self.assertIsNone(r.watch(None,True,20.3))
-        self.assertFalse(r.watch(3,True,20.6).action)
-        self.assertEqual(r.watch(3,True,21).action,'menu')
-        self.assertIsNone(r.watch(None,True,23))
-        self.assertIsNone(r.watch(3,True,23.5))
+        self.assertFalse(r.watch(3,True,30).action)
+        self.assertIsNone(r.watch(None,True,30.3))
+        self.assertFalse(r.watch(3,True,30.6).action)
+        self.assertEqual(r.watch(3,True,31).action,'menu')
+        self.assertIsNone(r.watch(None,True,33))
+        self.assertIsNone(r.watch(3,True,33.5))
 
     def test_save_and_tier_lost_click_retry_only_while_same_page_persists(self):
         for key,point in [('save',(127,597)),('tier',(822,655))]:
@@ -171,7 +171,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(r.observe(self.v,self.img,None,'',t+.5).point,tuple(n*2 for n in point))
                 self.assertTrue(r.still_valid(self.v,self.img))
                 r.record(t+.5)
-                self.assertEqual(r.deadline,61.)
+                self.assertEqual(r.deadline,91.)
             for t in (12,13,14):self.assertFalse(r.observe(self.v,self.img,None,'',t).action)
 
     def test_saved_room_mismatch_cancels_retry_and_wrong_return_is_rejected(self):
@@ -237,11 +237,11 @@ class RecoveryTests(unittest.TestCase):
         h=Hotel()
         r=h.recovery
         r.watch(9,True,1,approaching=True)
-        self.assertFalse(r.watch(9,True,21).action)
+        self.assertFalse(r.watch(9,True,31).action)
         h.interrupt(slow_frame=True)
         self.assertEqual(r.since,1)
-        self.assertFalse(r.watch(9,True,23).action)
-        self.assertEqual(r.watch(9,True,23.5).action,'menu')
+        self.assertFalse(r.watch(9,True,33).action)
+        self.assertEqual(r.watch(9,True,33.5).action,'menu')
         h.interrupt()
         self.assertIsNone(r.since)
 
@@ -249,15 +249,15 @@ class RecoveryTests(unittest.TestCase):
         h=Hotel()
         with patch('hotel.room',return_value='doors'),patch('hotel.score',return_value=.96), \
                 patch('hotel_route.floor_number',return_value=7),patch('hotel_route.doorway') as door:
-            for n in range(41):
+            for n in range(61):
                 door.return_value=('normal',410 if n//2%2 else 860,165)
                 s=h.observe(self.img,None,self.v,self.cfg,n/2)
                 self.assertNotEqual(s.action,'menu')
                 if s.action:h.record(s,n/2)
             self.assertIn('过门超时',s.label)
-            s=h.observe(self.img,None,self.v,self.cfg,20.4)
+            s=h.observe(self.img,None,self.v,self.cfg,30.4)
             self.assertEqual(s.action,'menu')
-            h.record(s,20.5)
+            h.record(s,30.5)
             self.assertEqual(h.recovery.used,{7})
             self.assertEqual(h.recovery.phase,'pause')
 
@@ -268,78 +268,78 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNone(r.watch(7,True,11))
         self.assertIsNone(r.watch(7,True,18,approaching=True))
         self.assertIsNone(r.watch(7,True,19))
-        self.assertIsNone(r.watch(7,True,28.9,approaching=True))
-        self.assertFalse(r.watch(7,True,29).action)
-        self.assertEqual(r.watch(7,True,29.4,approaching=True).action,'menu')
-        self.assertIsNone(r.watch(None,True,29.5,approaching=True))
-        self.assertFalse(r.watch(7,True,30,approaching=True).action)
-        self.assertEqual(r.watch(7,True,30.3,approaching=True).action,'menu')
-        self.assertIsNone(r.watch(8,True,51,approaching=True))
+        self.assertIsNone(r.watch(7,True,38.9,approaching=True))
+        self.assertFalse(r.watch(7,True,39).action)
+        self.assertEqual(r.watch(7,True,39.4,approaching=True).action,'menu')
+        self.assertIsNone(r.watch(None,True,39.5,approaching=True))
+        self.assertFalse(r.watch(7,True,40,approaching=True).action)
+        self.assertEqual(r.watch(7,True,40.3,approaching=True).action,'menu')
+        self.assertIsNone(r.watch(8,True,61,approaching=True))
 
     def test_recent_approach_earns_only_ten_seconds_and_resets_on_next_floor(self):
         r=DoorRecovery()
         self.assertIsNone(r.watch(4,True,0,approaching=True))
-        self.assertIsNone(r.watch(4,True,16,approaching=True,progress=True))
-        for t in (20,26,29.9):
-            self.assertIsNone(r.watch(4,True,t,approaching=True,progress=t>20))
+        self.assertIsNone(r.watch(4,True,26,approaching=True,progress=True))
+        for t in (30,36,39.9):
+            self.assertIsNone(r.watch(4,True,t,approaching=True,progress=t>30))
         self.assertTrue(r.extended)
-        self.assertIn('过门超时',r.watch(4,True,30,progress=True).label)
-        self.assertEqual(r.watch(4,True,30.4,progress=True).action,'menu')
-        self.assertIsNone(r.watch(5,True,35))
+        self.assertIn('过门超时',r.watch(4,True,40,progress=True).label)
+        self.assertEqual(r.watch(4,True,40.4,progress=True).action,'menu')
+        self.assertIsNone(r.watch(5,True,45))
         self.assertFalse(r.extended)
-        self.assertIn('找门超时',r.watch(5,True,45,progress=True).label)
+        self.assertIn('找门超时',r.watch(5,True,55,progress=True).label)
 
     def test_brief_objective_flicker_during_crossing_does_not_restart_timer(self):
         r=DoorRecovery()
         r.watch(6,True,0,approaching=True)
-        r.watch(6,True,19.8)
-        self.assertIsNone(r.watch(6,False,20))
-        self.assertIn('过门超时',r.watch(6,True,20.4).label)
-        self.assertIsNone(r.watch(6,False,20.6))
-        self.assertFalse(r.watch(6,True,20.9).action)
-        self.assertEqual(r.watch(6,True,21.3).action,'menu')
+        r.watch(6,True,29.8)
+        self.assertIsNone(r.watch(6,False,30))
+        self.assertIn('过门超时',r.watch(6,True,30.4).label)
+        self.assertIsNone(r.watch(6,False,30.6))
+        self.assertFalse(r.watch(6,True,30.9).action)
+        self.assertEqual(r.watch(6,True,31.3).action,'menu')
 
     def test_stale_progress_and_late_detections_do_not_cancel_recovery(self):
         r=DoorRecovery()
         r.watch(4,True,0,approaching=True)
-        r.watch(4,True,14,progress=True)
-        self.assertIn('过门超时',r.watch(4,True,20).label)
-        self.assertEqual(r.watch(4,True,20.3,progress=True).action,'menu')
+        r.watch(4,True,24,progress=True)
+        self.assertIn('过门超时',r.watch(4,True,30).label)
+        self.assertEqual(r.watch(4,True,30.3,progress=True).action,'menu')
 
     def test_restore_from_verified_floor_via_lobby_and_same_tier(self):
         h=Hotel()
         r=h.recovery
         rows={24:[self.pause[-1]],18:self.pause,27:[('辉煌岁月层级难度',110,222)],22:self.options}
         self.v.words.side_effect=lambda img,x,*_:rows.get(x,[])
-        for t in (0,20,20.3):
+        for t in (0,30,30.3):
             s=r.watch(2,True,t,approaching=True,reader=self.v,img=self.img)
         self.assertEqual((s.action,r.expected),('menu',self.context))
-        h.record(s,20.3)
+        h.record(s,30.3)
         self.assertIsNone(pause_choice(self.v,self.img,2))
         self.assertIsNone(pause_choice(self.v,self.img,2,('窃语与秘辛层级',1)))
         rows[27]=[('辉煌岁月层级难度II',110,222)]
         self.assertIsNone(pause_choice(self.v,self.img,2,r.expected))
         rows[27]=[('辉煌岁月层级难度',110,222)]
-        for t in (21,21.2):s=h.observe(self.img,None,self.v,self.cfg,t)
+        for t in (31,31.2):s=h.observe(self.img,None,self.v,self.cfg,t)
         self.assertEqual(s.point,(254,1194))
         self.assertTrue(r.still_valid(self.v,self.img))
-        h.record(s,21.2)
+        h.record(s,31.2)
         rows.clear()
         rows.update({20:[('希尔伯特旅馆',117,45)],682:[('辉煌岁月层级',822,655),('窃语与秘辛层级',1024,604)]})
-        for t in (23,23.2):s=h.observe(self.img,None,self.v,self.cfg,t)
+        for t in (33,33.2):s=h.observe(self.img,None,self.v,self.cfg,t)
         self.assertEqual(s.point,(1644,1310))
-        h.record(s,23.2)
+        h.record(s,33.2)
         rows[705]=[('终止并结算',802,650),('续订客房',1120,651)]
         with patch('hotel_resume.level_info',return_value=self.context):
-            for t in (25,25.2):s=h.observe(self.img,None,self.v,self.cfg,t)
+            for t in (35,35.2):s=h.observe(self.img,None,self.v,self.cfg,t)
             self.assertEqual(s.point,(2240,1302))
-            h.record(s,25.2)
+            h.record(s,35.2)
         with patch('hotel.room',return_value='lobby'),patch('hotel.door_objective',return_value=True):
             rows[19]=[('3/12',55,111)]
-            for t in (27,27.2):self.assertFalse(h.observe(self.img,None,self.v,self.cfg,t).action)
+            for t in (37,37.2):self.assertFalse(h.observe(self.img,None,self.v,self.cfg,t).action)
             self.assertEqual(r.phase,'renew')
             rows[19]=[('2/12',55,111)]
-            for t in (28,28.2):self.assertFalse(h.observe(self.img,None,self.v,self.cfg,t).action)
+            for t in (38,38.2):self.assertFalse(h.observe(self.img,None,self.v,self.cfg,t).action)
         self.assertFalse(r.phase)
         self.assertEqual(r.used,{2})
 
@@ -380,15 +380,15 @@ class RecoveryTests(unittest.TestCase):
         r=DoorRecovery()
         for attempt,start in enumerate((0,60),1):
             r.watch(3,True,start,approaching=True)
-            self.assertFalse(r.watch(3,True,start+20).action)
-            self.assertEqual(r.watch(3,True,start+21).action,'menu')
+            self.assertFalse(r.watch(3,True,start+30).action)
+            self.assertEqual(r.watch(3,True,start+31).action,'menu')
             self.assertFalse(r.repeated)
-            r.record(start+21)
+            r.record(start+31)
             r.phase=''
             r.interrupt()
         self.assertEqual(r.repeated,{3})
         r.watch(3,True,120,approaching=True)
-        self.assertFalse(r.watch(3,True,141).action)
+        self.assertFalse(r.watch(3,True,151).action)
         self.assertTrue(r.halted)
 
     def test_recovery_renew_retries_same_stay_twice_without_extending_deadline(self):
@@ -404,7 +404,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(r.observe(self.v,self.img,None,'',t+.5).point,(2240,1302))
                 self.assertTrue(r.still_valid(self.v,self.img))
                 r.record(t+.5)
-                self.assertEqual(r.deadline,61.)
+                self.assertEqual(r.deadline,91.)
             for t in (12,13,14):self.assertFalse(r.observe(self.v,self.img,None,'',t).action)
             self.assertEqual(r.retry.presses,3)
 
