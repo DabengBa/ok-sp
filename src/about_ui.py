@@ -136,6 +136,7 @@ def build_about(p,edition,version=None,releases=None):
             latest=next(iter(entries))
             fallback_entries[version]=latest
         p.history_text=label('',13,wrap=True,tr=False)
+        p.history_text.setObjectName('changelog_notes')
         p.history_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         p.history_text.setAttribute(Qt.WA_TransparentForMouseEvents,False)
         details.addWidget(p.history_text)
