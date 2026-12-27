@@ -463,6 +463,43 @@ GROWTH_PRIORITIES={
 }
 
 
+HIGHSCORE_CARRIES=('加冕','公信之冠','安可','最后一战','同盟','顺与从','同谋','金月之冠')
+HIGHSCORE_TRAPS=frozenset(('二进之冠','穷途之冠','孤行之冠'))
+
+
+def highscore_core_items(owned,order,cap=None):
+    """Carry informants worth rerolling for when informant slots are still open."""
+    held=set(owned or ())
+    carries=list(HIGHSCORE_CARRIES)
+    if '同盟' in held:
+        carries.extend(('同乐之冠','血亲之冠'))
+    if '加冕' in held or '安可' in held:
+        carries.extend(('首秀','上流阶层'))
+    if '顺与从' in held:
+        carries.append('流淌之冠')
+    if '偶数至上' in held:
+        carries.append('偶合之冠')
+    if '偶合之冠' in held:
+        carries.append('偶数至上')
+    carries=[n for n in dict.fromkeys(carries) if n in order]
+    target=1 if (cap is not None and cap<=4) else 2
+    if len(held.intersection(carries))>=target:
+        return ()
+    return tuple(n for n in carries if n not in held)
+
+
+def highscore_reroll_params(hero,round_num,owned,cap=None):
+    """Spend surplus clues on rerolls through late rounds instead of hoarding."""
+    held=set(owned or ())
+    has_carry=bool(held.intersection(('加冕','公信之冠','最后一战','顺与从')))
+    open_slot=cap is None or len(held)<cap
+    reroll_min=12 if (open_slot and not has_carry) else 16
+    if hero==1:
+        reroll_min=max(10,reroll_min-2)
+    max_rerolls=5 if (hero==1 or round_num>=8) else 4
+    return reroll_min,max_rerolls,13
+
+
 def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
     if strategy=='classic':return CLASSIC_SHOP
     if strategy=='growth':
@@ -481,7 +518,71 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
                         '长风之冠':10,'血蔷之冠':10})
     if '加冕' in held:weights['安可']=13
     if '上流阶层' in held:weights['首秀']=11
+    if strategy=='highscore':
+        # Build around true exponential/multiplicative scalers and protect
+        # informant slots from low-impact fillers that clog late-game scaling.
+        weights={
+            '加冕':50,'公信之冠':46,'安可':42,'最后一战':40,'同盟':38,
+            '顺与从':34,'同谋':34,'金月之冠':33,'同乐之冠':26,'储君之冠':25,
+            '节俭':24,'首秀':24,'上流阶层':24,'血亲之冠':22,'偶合之冠':20,
+            '偶数至上':20,'双射之冠':18,'饱和集':16,'奇数至上':10,
+            '流淌之冠':12,'长风之冠':10,'霜雪之冠':8,'血蔷之冠':8,
+            '双子之冠':8,'孪生之冠':8,'默契之冠':8,'三位之冠':8,
+            '承继之冠':8,'众者之冠':8,'镜中之冠':8,'节律之冠':8,
+        }
+        if '同盟' in held or hero==6:
+            weights['同乐之冠']=42
+            weights['血亲之冠']=34
+            for pair_card in ('双射之冠','双子之冠','孪生之冠','默契之冠','镜中之冠'):
+                weights[pair_card]=min(weights[pair_card],8)
+        if '同乐之冠' in held or '血亲之冠' in held:
+            weights['同盟']=44
+        if '加冕' in held and hero!=3:
+            weights['安可']=60
+            weights['首秀']=38
+            weights['上流阶层']=36
+        if '安可' in held and hero!=3:
+            weights['加冕']=60
+            weights['首秀']=36
+            weights['上流阶层']=34
+        if '首秀' in held or '上流阶层' in held:
+            weights['加冕']=max(weights['加冕'],54)
+            weights['安可']=max(weights['安可'],48)
+        if '顺与从' in held:
+            weights['流淌之冠']=32
+            weights['承继之冠']=26
+            weights['节律之冠']=24
+        if '偶数至上' in held:
+            weights['偶合之冠']=36
+        if '偶合之冠' in held:
+            weights['偶数至上']=34
+        if '公信之冠' in held or '金月之冠' in held or '同谋' in held:
+            weights['节俭']=32
+            weights['储君之冠']=28
+        if hero==3:
+            # 劳伦 has no J/Q/K; focus on true late-game carries instead of weak pair fillers.
+            weights['公信之冠']=52
+            weights['最后一战']=46
+            weights['顺与从']=46
+            weights['同盟']=44
+            weights['同乐之冠']=max(weights['同乐之冠'],32)
+            weights['同谋']=40
+            weights['金月之冠']=38
+            weights['偶数至上']=32
+            weights['偶合之冠']=32
+            for weak_pair in ('双子之冠','孪生之冠','默契之冠'):
+                weights[weak_pair]=6
+        for trap in HIGHSCORE_TRAPS:
+            weights.pop(trap,None)
     weights=apply_role_weights(weights,hero)
+    if strategy=='highscore':
+        for trap in HIGHSCORE_TRAPS:
+            weights.pop(trap,None)
+        if hero==3:
+            # Keep role_policy pair boosts from letting weak fillers clog late slots.
+            for weak_pair in ('双子之冠','孪生之冠','默契之冠','奇数至上'):
+                if weak_pair in weights:
+                    weights[weak_pair]=min(weights[weak_pair],14)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
     route=route_lagers(played)
     policy=role_policy(hero)
@@ -490,9 +591,26 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
     if strategy=='flush':
         primary=tuple(dict.fromkeys(('同心拉格','完美拉格')+primary))
     lagers=primary
-    if strategy=='smart':
+    if strategy in ('smart','highscore'):
         lagers=tuple(dict.fromkeys(primary+('同心拉格','烟熏拉格')))
     extras=[name for name in lagers if name not in primary]
+    if strategy=='highscore':
+        # Slot discipline: early slots accept solid tempo cards; once most slots
+        # are filled, reserve remaining slots for high-impact scalers/synergies.
+        if hero==5:
+            min_w=32 if len(held)>=2 else 28
+        else:
+            min_w=28 if len(held)>=4 else 22 if len(held)>=3 else 16
+        s_tier=[name for name in priority if weights[name]>=32]
+        a_tier=[name for name in priority if min_w<=weights[name]<32]
+        lagers=tuple(n for n in lagers if n!='孤独拉格')
+        if '同盟' in held or '同乐之冠' in held or hero in (5,6):
+            lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
+        if '顺与从' in held or '流淌之冠' in held:
+            lagers=tuple(dict.fromkeys(('五月拉格',)+lagers))
+        # With 公信之冠 (trust), every 3-clue lager permanently adds +2 global mult.
+        trust_lagers=tuple(n for n in LAGERS.values() if n not in lagers) if '公信之冠' in held else ()
+        return tuple(dict.fromkeys(tuple(s_tier)+lagers+tuple(a_tier)+tuple(SUPPORTED_SEALS)+trust_lagers))
     core=[name for name in (policy.core if policy else ()) if name in priority]
     rest=[name for name in priority if name not in core]
     # Score upgrades come before general informants once the hand's route is
@@ -987,10 +1105,15 @@ class Vine:
                 # missing, spend clues on rerolls before cheap lagers drain the
                 # refresh budget. The cap is read live because 05 can show 4/4
                 # or 4/5 depending on the room effect.
-                core_items=('孤行之冠',) if growth else (policy.core if policy else ())
-                missing=[c for c in core_items if c not in self.owned]
                 m=re.search(r'知情者(\d+)[/／](\d+)',count)
                 cap=int(m.group(2)) if m else None
+                if self.opt.strategy=='highscore':
+                    reroll_min,max_rerolls,reroll_through=highscore_reroll_params(
+                        hero,getattr(self,'round',0),self.owned,cap)
+                    core_items=highscore_core_items(self.owned,order,cap)
+                else:
+                    core_items=('孤行之冠',) if growth else (policy.core if policy else ())
+                missing=[c for c in core_items if c not in self.owned]
                 cash=None
                 if missing and cap and cap-1<=len(self.owned)<cap and not growth:
                     cash=shop_funds(self.v,img)
@@ -1223,7 +1346,16 @@ class Vine:
         unavailable=self.seen
         if hero==3 and self.seen.isdisjoint(FACE_CARDS):
             unavailable=self.seen | FACE_CARDS
+        next_report=time.monotonic()+30
+        def progress(done,count):
+            nonlocal next_report
+            self.pause(0)
+            now=time.monotonic()
+            if done<count and now>=next_report:
+                self.report(f'高分稳过 · 正在模拟补牌 {done}/{count}，完成后再选牌')
+                next_report=now+30
         key,move=plan(cards,rules,target-ours,plays,discards,available,
+                      round_target=target,progress=progress,
                       strategy=self.opt.strategy,seen=unavailable,
                       save_clues=bool(policy and policy.save_clues))
         label={'rose':'生息转红','moon':'趋光转黄','quill':'赋权'}.get(key,move.name)
