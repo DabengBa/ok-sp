@@ -1,6 +1,6 @@
 from screen import Capture, CaptureUnavailable, locate, w, is_game, cv2, read_only, StaleFrame, redact_preview_uid
 from vision import Vision,Seen,story_cursor
-from entry import STAGE_NAMES, recognize as recognize_entry
+from entry import PERMISSION, STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
 from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip
 from daily_vision import navigation, weekly_complete
@@ -791,7 +791,7 @@ class Worker(QObject):
                     if need_setup:
                         attack.release()
                         if observing:
-                            raise RuntimeError('请用管理员版助手核对简化模式')
+                            raise RuntimeError(PERMISSION)
                         if battle:
                             self.status.emit('等待退出战斗后核对简化模式')
                             self.exit.wait(.18)

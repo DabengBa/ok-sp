@@ -25,7 +25,7 @@ from worker import Worker
 from coffee import Coffee
 from daily import Daily
 from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT_BUDGET
-from entry import AUTH,STOP
+from entry import AUTH,PERMISSION,STOP
 import launcher_ui
 import server_profile
 import detail_log
@@ -237,9 +237,8 @@ class Panel(Shell):
             self.note(self.config_warning)
             self.set_status(self.config_warning)
         if not self.child_mode and read_only(locate()):
-            self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。" if PACKAGED
-                      else "游戏权限较高，当前仅能识别。请改用管理员快捷方式。")
-            self.set_status("仅可识别  ·  游戏以管理员权限运行")
+            self.note(PERMISSION)
+            self.set_status("仅可识别  ·  请核对游戏与助手的运行权限")
         self.worker.status.connect(self._on_status)
         self.worker.event.connect(self.note)
         self.worker.mode_warning.connect(self.show_mode_warning)
@@ -1274,7 +1273,7 @@ def run_managed(app,win,request):
             elif handle and request.headless and not background and w.GetForegroundWindow()!=handle:
                 win.suite.command_result='游戏不在前台，请在「窗口采集」开启后台运行或将游戏切回前台'
             elif handle and read_only(handle):
-                win.suite.command_result='游戏权限较高，仅能识别。请以与游戏相同的权限运行 OK-SP'
+                win.suite.command_result=PERMISSION
             else:win.suite.command(request)
         except Exception:
             traceback.print_exc()

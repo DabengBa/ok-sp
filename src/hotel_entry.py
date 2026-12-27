@@ -252,8 +252,11 @@ def play_glory(note, *, preview_enabled=False):
     from screen import w
     app = QCoreApplication.instance() or QCoreApplication([])
     h = locate()
-    if not h or read_only(h) or w.IsIconic(h):
-        raise RuntimeError('请还原游戏窗口，并以管理员权限运行')
+    if not h or w.IsIconic(h):
+        raise RuntimeError('请先还原游戏窗口')
+    if read_only(h):
+        from entry import PERMISSION
+        raise RuntimeError(PERMISSION)
     worker = Worker()
     activity = time.monotonic()
     def update(message):

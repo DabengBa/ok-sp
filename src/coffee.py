@@ -3,6 +3,7 @@ import logging,threading,time
 import numpy as np
 import resilience
 from project_paths import ROOT
+from entry import PERMISSION
 from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con,redact_preview_uid
 from actions import InputAttempt,down,perform,background_input,send,VIRTUAL
 from vine_entry import marker,world
@@ -550,7 +551,7 @@ class Coffee(QObject):
                 h=locate()
                 if not h:raise core.BotError('请先还原游戏窗口')
                 if read_only(h) and not (isinstance(plan,VinePlan) and plan.advice):
-                    raise core.AbortRequested('游戏权限较高，请用管理员快捷方式重开助手')
+                    raise core.AbortRequested(PERMISSION)
                 if not background:
                     self.event.emit("请在 5 秒内切回游戏")
                     for _ in range(100):

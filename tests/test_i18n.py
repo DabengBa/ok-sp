@@ -258,17 +258,46 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         self.addCleanup(base.cleanup)
         self.root = Path(base.name)
 
-    def make_panel(self):
+    def make_panel(self, *, read_only=False):
         with patch('app.CONFIG', self.root), \
              patch('app.Worker.loop'), \
              patch('app.locate', return_value=0), \
-             patch('app.read_only', return_value=False), \
+             patch('app.read_only', return_value=read_only), \
              patch.object(Capture, 'preferred', 'WGC'):
             p = app.Panel()
             p.timer.stop()
             p.window_monitor.stop()
             self.addCleanup(p.close)
             return p
+
+    def test_unverified_permissions_do_not_diagnose_administrator_session(self):
+        import dev_tools
+        import screen
+        with patch.object(screen, 'elevated', side_effect=PermissionError):
+            with self.assertLogs(level='WARNING'):
+                protected = screen.read_only(42)
+        self.assertTrue(protected)
+        panel = self.make_panel(read_only=protected)
+        tools = panel.suite.tools
+        self.assertIn('仅可识别', panel.status.text())
+        self.assertNotIn('管理员', panel.status.text())
+        self.assertIn('无法核实', panel.events.item(0).text())
+        with patch.object(dev_tools, 'locate', return_value=42):
+            with patch.object(dev_tools, 'read_only', None):
+                self.assertEqual(tools._permission_text(), '无法检测')
+            with patch.object(dev_tools, 'read_only', return_value=True):
+                self.assertIn('未核实', tools._permission_text())
+                _select_language(panel, 'en_US')
+                self.assertIn('Read-only', tools._permission_text())
+                self.assertIn('Read-only', panel.status.text())
+                self.assertNotIn('administrator', panel.status.text().lower())
+                # The live status switches language. Log entries keep the
+                # language active when they were recorded.
+                panel.note(app.PERMISSION)
+                self.assertIn('could not be verified', panel.events.item(0).text())
+                self.assertFalse(CJK_RE.search(panel.events.item(0).text()))
+            with patch.object(dev_tools, 'read_only', return_value=False):
+                self.assertIn('Interactive', tools._permission_text())
 
     def test_invalid_saved_language_falls_back_to_zh_cn(self):
         cfg_path = self.root / 'settings-standard.json'

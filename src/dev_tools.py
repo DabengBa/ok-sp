@@ -751,8 +751,9 @@ class DeveloperTools:
                 issue = i18n.translate_event(game_window_issue())
                 return i18n.t('未检测到游戏窗口 · ') + issue + (
                     i18n.t('（主界面：{connection}）', connection=i18n.translate_event(connection)) if connection else '')
-            observed = bool(read_only(window)) if callable(read_only) else False
-            return i18n.t('仅识别（权限不足）' if observed else '可交互（权限一致）')
+            if not callable(read_only):
+                return i18n.t('无法检测')
+            return i18n.t('仅识别（权限不足或未核实）' if read_only(window) else '可交互（通过权限检查）')
         except Exception as exc:
             return i18n.t('无法检测：{error}', error=type(exc).__name__)
 
