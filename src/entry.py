@@ -44,6 +44,8 @@ AUTH='需要手动登录 · 请完成账号或验证操作，正在持续识别'
 SAVED_LOGIN='请手动点击「一键登录」 · 正在持续识别，登录后自动继续'
 CHARACTER='请手动处理角色选择、创建或命名 · 完成后自动继续识别'
 TITLE_WAIT='国际服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
+TITLE_WAIT_CN='国服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
+TITLE_MOVE='已向游戏标题页发送一次鼠标移动，等待确认开始提示'
 LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN,
              'server':'请手动确认游戏区服 · 选服完成后自动继续'}
 STAGE_NAMES={'server':'手动选服','auth':'账号登录或验证','saved_login':'已有账号 · 一键登录',
@@ -71,6 +73,11 @@ OTHER_ACTION=re.compile(r'是否|[确確][定认認]|取消|同意|[选選][择�
                         r'[请請][检檢]查(?:您的?)?[网網][络絡路]')
 TITLE_POINT=(640,509)
 RECEIPT_HEADINGS={'月卡奖励','小月卡奖励','获得道具','登录奖励','每日登录奖励'}
+EN_PROGRESS=re.compile(
+    r'(?:(?P<resources>(?:checking|verifying)(?:game)?(?:resourceintegrity|resources|fileintegrity)|'
+    r'(?:game)?resource(?:integrity)?verification|downloading(?:game)?resources|checkingforupdates)|'
+    r'(?P<loading>loading|compilingshaders)|(?P<connecting>connecting(?:to(?:the)?server)?))'
+    r'[.…]*(?:\d{1,3}(?:\.\d+)?%)?[.…]*',re.I)
 
 
 def official_identity(path):
@@ -282,12 +289,18 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
     if re.search(r'[选選][择擇]角色|[创創]建角色|角色命名|输入(?:名字|姓名)|'
                  r'(?:choose|select|create)(?:a|your)?character|enter(?:your)?name|charactername',warnings):
         return Cue('auth',stage='character')
-    handoff=game_text.identity_prompt(rows)
+    # Resource verification is not a request for an account verification code.
+    # Only the exact progress line is exempt from the broad identity check.
+    progress=[] if launcher else [(i,m.lastgroup) for i,(s,x,y) in enumerate(rows)
+                                 if 275<=x<=1005 and (m:=EN_PROGRESS.fullmatch(s))]
+    non_progress=[row for i,row in enumerate(rows) if i!=progress[0][0]] if len(progress)==1 else rows
+    handoff=game_text.identity_prompt(non_progress)
     if handoff:return Cue(handoff)
     if any(s in ('邮箱登录','第三方登录','邮箱验证码') for s,_,_ in rows):return Cue('auth')
     # Some OCR passes drop the initial horizontal stroke in 一键登录.
     login=one('一?键登[录陆]',588,432,692,475)
     if not launcher and login and one('登[录陆]其他[账帐]号',560,477,720,513):
+        if progress:return Cue('saved_login')
         # Use the masked phone only to compare two frames, never in logs.
         accounts=[(s,x,y) for s,x,y in rows if re.fullmatch(r'1\d{2}\*{4}\d{4}',s)]
         other=[row for row in rows if not re.fullmatch('一?键登[录陆]|登[录陆]其他[账帐]号',row[0])]
@@ -300,6 +313,10 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
         return Cue('saved_login')
     if any(s in ('登录','登陆','立即登录','一键登录','注册','登录其他账号','登录其他帐号') for s,_,_ in rows):
         return Cue('auth')
+    if progress:
+        if (len(progress)!=1 or game_text.risk(non_progress) or game_text.SPENDING.search(warnings)
+                or OTHER_ACTION.search(warnings)):return Cue('idle')
+        return Cue(progress[0][1])
     if launcher:
         if re.search('游戏运行中|正在启动|下载中|更新中|正在更新|校验中|遊戲運行中|正在啟動|下載中|校驗中|GameRunning|StartingGame|'
                      'Downloading|Updating|Verifying',words,re.I):return Cue('busy')
@@ -539,6 +556,7 @@ class Flow:
         if action=='start':self.wait_spawn=now+70
 
     def can_send(self,identity,cue):
+        if cue.missing_caption:return False
         if cue.kind=='saved_login':
             return bool(cue.point and cue.account_key is not None and (identity,cue.kind) not in self.used)
         if cue.kind=='enter' and self.pending_enter:
@@ -656,17 +674,20 @@ def wake_login_cursor(identity,stop,*,mouse_guard=False):
         return False
 
 
-def wake_background_title(client,layout,stop):
-    """One client-local move only. Never activate, click or move the desktop cursor."""
+def wake_background_title(client,layout,stop,*,foreground=False):
+    """Post one client-local move. Never activate, click or move the desktop cursor."""
     h=client[0]
+    def ready():
+        return (not stop.is_set() and not pressed() and not down(0x77)
+                and is_game(h) and locate()==h and game_identity(h)==client
+                and not read_only(h) and not w.IsIconic(h) and w.IsWindowEnabled(h)
+                and (w.GetForegroundWindow()==h)==foreground
+                and (not foreground or w.GetCursorInfo()[0]==1)
+                and w.GetClientRect(h)==(0,0,layout.width,layout.height))
     try:
-        if (stop.is_set() or pressed() or not is_game(h) or locate()!=h
-                or game_identity(h)!=client or read_only(h) or w.IsIconic(h) or not w.IsWindowEnabled(h)
-                or w.GetForegroundWindow()==h or w.GetClientRect(h)!=(0,0,layout.width,layout.height)):
-            return False
+        if not ready():return False
         x,y=client_point(layout,(1286,1018))
-        if not (0<=x<layout.width and 0<=y<layout.height):return False
-        if stop.is_set() or down(0x77) or game_identity(h)!=client or w.GetForegroundWindow()==h:return False
+        if not (0<=x<layout.width and 0<=y<layout.height) or not ready():return False
         w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
         return True
     except (OSError,w.error):return False
@@ -729,7 +750,7 @@ def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guar
 
 
 def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
-    if cue.kind!='enter' or not cue.point:return 'changed'
+    if cue.kind!='enter' or cue.missing_caption or not cue.point:return 'changed'
     return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard)
 
 
@@ -1179,7 +1200,9 @@ class Entry(QObject):
                     previous_layout=layout,bg
                 if not launcher:img=layout.frame(img)
                 cue=self.detect(img,launcher,reader)
-                if not launcher and profile.international and cue.missing_caption:
+                # A recognized logo identifies the page for account routing. It
+                # cannot authorize an entry click while the caption is absent.
+                if not launcher and cue.missing_caption:
                     cue=Cue('idle',stage='title_hint')
                 if self.stop.is_set():return STOP
                 if matched and (cue.kind not in ('world','resume') or sole_current_game(pids)!=matched):
@@ -1193,7 +1216,8 @@ class Entry(QObject):
                 if pending_card and (not bg or pending_card[:2]!=(identity,layout)
                                      or not pending_card[2].matches(cue)):
                     pending_card=None
-                if getattr(self,'account_locked',False) and cue.kind in (*LOGIN_HINTS,'enter','confirm'):
+                if getattr(self,'account_locked',False) and (cue.kind in (*LOGIN_HINTS,'enter','confirm')
+                                                             or cue.stage=='title_hint'):
                     return '轮换期间登录状态改变，请重新核对账号'
                 if cue.kind=='review':return '需要手动确认协议、验证或异常提示，已停止'
                 if retry_identity and cue.kind not in ('world','resume'):
@@ -1248,7 +1272,7 @@ class Entry(QObject):
                         first_uid=sample_uid()
                     continue
                 if manual_login:
-                    if cue.kind in ('idle','busy') and not (profile.international and cue.stage=='title_hint'):continue
+                    if cue.kind in ('idle','busy') and cue.stage!='title_hint':continue
                     manual_login=None
                     show('已离开登录页 · 继续识别游戏')
                 # Do not infer identity from the selected server or a single OCR result.
@@ -1284,20 +1308,10 @@ class Entry(QObject):
                     self.ready_owner=identity
                     return READY
                 wake_key=(identity,'account' if auto_login else 'title')
-                if (bg and profile.international and cue.stage=='title_hint' and not launcher
-                        and allow_start and not expired and not pinned and now-captured<=INPUT_FRAME_MAX_AGE
-                        and (identity,'enter') not in flow.used and wake_key not in cursor_woken):
-                    if wake_background_title(self.run_identity,layout,self.stop):
-                        cursor_woken.add(wake_key)
-                        trace_ui('entry','title_wake','sent')
-                        show('国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示')
-                    else:show(TITLE_WAIT)
-                    flow.previous=None
-                    continue
-                if (not expired and allow_start and not launcher and not bg and not manual_login
-                        and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
-                        and (auto_login or cue.kind=='enter' or cue.stage=='title_hint')
-                        and (identity,'enter') not in flow.used and wake_key not in cursor_woken):
+                may_wake=(allow_start and not launcher and not expired and not pinned and not manual_login
+                          and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
+                          and (identity,'enter') not in flow.used and wake_key not in cursor_woken)
+                if may_wake and not bg and (auto_login or cue.kind=='enter' or cue.stage=='title_hint'):
                     woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard)
                     if woke:
                         cursor_woken.add(wake_key)
@@ -1305,8 +1319,15 @@ class Entry(QObject):
                     if woke is not False:
                         flow.previous=None
                         continue
-                if profile.international and cue.stage=='title_hint':
-                    show(TITLE_WAIT)
+                if cue.stage=='title_hint':
+                    # A visible cursor can also leave the caption asleep. Use
+                    # window messages for that case, including in a child session.
+                    if may_wake and wake_background_title(self.run_identity,layout,self.stop,foreground=not bg):
+                        cursor_woken.add(wake_key)
+                        trace_ui('entry','title_wake','sent')
+                        show('国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示' if bg and profile.international else TITLE_MOVE)
+                    else:show(TITLE_WAIT if profile.international else TITLE_WAIT_CN)
+                    if may_wake:flow.previous=None
                     continue
                 if cue.kind=='world':
                     if monthly_at is not None:

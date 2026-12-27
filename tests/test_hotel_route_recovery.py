@@ -8,7 +8,8 @@ import cv2
 from actions import DEFAULTS
 from hotel import Hotel
 from hotel_resume import DoorRecovery, PAUSE_LABEL
-from tests.test_hotel_nav11 import RoomText
+from hotel_route import doorway
+from tests.test_hotel_nav11 import RoomText, swords
 from tests.test_hotel_spatial import view
 from ui_guard import hotel_observation
 
@@ -28,8 +29,11 @@ class RecoveryFlow(unittest.TestCase):
         self.enterContext(patch('hotel.timed_battle',return_value=''))
         self.actions=[]
 
-    def frame(self,t,n,*,dispatch=True,shift=0):
+    def frame(self,t,n,*,dispatch=True,shift=0,markers=()):
         g=view(n,shift)
+        for x,y,weak in markers:
+            g[y-18:y+53,x-30:x+30]=swords([x])[203:274,x-30:x+30]
+            if weak:g[y-13:y-6,x-8:x-4]=0
         s=self.h.observe(cv2.cvtColor(g,cv2.COLOR_GRAY2BGR),None,self.text,self.cfg,t)
         if s.action and dispatch:
             self.actions.append(s.action)
@@ -188,7 +192,7 @@ class RecoveryFlow(unittest.TestCase):
         self.assertFalse(self.h.route.failed_scans or self.h.route.recovery_reason)
         self.assertEqual((self.h.route.reframes,self.h.route.searches),(1,4))
 
-    def test_early_pause_saves_renews_and_reacquires_door_in_original_room(self):
+    def renew_original_room(self):
         self.scan()
         self.assertFalse(self.frame(2.2,2).action)
         self.assertEqual(self.frame(2.5,3).action,'menu')
@@ -212,9 +216,12 @@ class RecoveryFlow(unittest.TestCase):
             self.assertFalse(self.h.recovery.phase)
             self.assertEqual(self.h.route.confirmed_room,(1,12))
             self.assertFalse(self.h.route.space.contacts or self.h.route.space.bearings)
-            self.assertFalse(self.frame(7.3,10).action)
-            self.assertEqual(self.frame(7.55,11).action,'walk')
-            self.assertEqual(self.actions,['turn_right','turn_right','left','menu','click','click','walk'])
+
+    def test_early_pause_saves_renews_and_reacquires_door_in_original_room(self):
+        self.renew_original_room()
+        self.assertFalse(self.frame(7.3,10).action)
+        self.assertEqual(self.frame(7.55,11).action,'walk')
+        self.assertEqual(self.actions,['turn_right','turn_right','left','menu','click','click','walk'])
 
     def test_marker_reappears_before_pause(self):
         self.scan()
@@ -224,6 +231,34 @@ class RecoveryFlow(unittest.TestCase):
         self.assertFalse(self.h.route.recovery_reason)
         self.assertEqual(self.frame(2.7,3).action,'walk')
         self.assertNotIn('menu',self.actions)
+
+    def test_same_door_after_renew_and_route_resume_cannot_repeat_the_save(self):
+        # Use the real menu/return transitions and navigator rebuilds.
+        # Seeing a crest again and walking into an unmarked opening
+        # cannot by themselves establish that the character got closer.
+        self.renew_original_room()
+        recovery=self.h.recovery
+        self.assertFalse(recovery.phase)
+        for start,retry in ((7.3,'route'),(31.,'')):
+            self.marker.return_value=('normal',525,112)
+            self.frame(start,0)
+            self.assertEqual(self.frame(start+.2,1).action,'walk')
+            self.marker.return_value=None
+            self.frame(start+.65,2)
+            self.assertEqual(self.frame(start+.9,3).action,'walk')
+            self.frame(start+2.3,4)
+            self.assertEqual(self.frame(start+2.55,5).action,'back')
+            self.assertIsNone(recovery.progress_at)
+            seen=self.frame(start+21.,6)
+            self.assertFalse(seen.action)
+            self.assertTrue(recovery.halted)
+            self.assertEqual(self.h.retry_reason(seen,start+21.),retry)
+            if retry:self.h.resume_stage(retry,start+22.)
+            self.assertIs(self.h.recovery,recovery)
+            self.assertEqual(self.h.route.confirmed_room,(1,12))
+        self.assertEqual((recovery.used,recovery.repeated,recovery.rechecked),({1},set(),{1}))
+        self.assertEqual(self.actions.count('menu'),1)
+        self.assertEqual(self.actions.count('click'),2)
 
     def test_close_door_is_checked_before_first_retreat_after_crossing(self):
         # The threshold faded, but the same crest comes back as the camera
@@ -255,6 +290,61 @@ class RecoveryFlow(unittest.TestCase):
             self.assertFalse(self.frame(t,2).action)
         self.assertEqual(self.actions,['walk'])
         self.assertFalse(self.h.route.door_progress)
+
+    def approach_and_cross(self,background):
+        # Exercise the production ranker. A stronger second sword can also
+        # change which of the two candidates comes first in the full scan.
+        self.marker.side_effect=doorway
+        self.h.route.background=self.cfg['background']=background
+        start=[(525 if background else 584,112,False)]
+        self.frame(.1,0,markers=start)
+        self.assertEqual(self.frame(.3,1,markers=start).action,'walk')
+        self.frame(.65,2)
+        self.assertEqual(self.frame(.9,3).action,'walk')
+
+    def reappearing_door(self,background,markers):
+        self.approach_and_cross(background)
+        route=self.h.route
+        self.assertFalse(self.frame(2.3,4,shift=10,markers=markers).action)
+        self.assertFalse(self.frame(2.55,5,shift=10,markers=markers).action)
+        # A moving avatar alone is not a second view of the room.
+        self.assertTrue(route.recover_at)
+        self.assertFalse(self.frame(2.8,6,shift=12,markers=markers).action)
+        self.assertFalse(route.recover_at or route.passage or route.door_progress)
+        self.assertEqual((route.recoveries,route.reposition_steps),(1,0))
+        self.assertFalse(self.frame(3.,7,shift=12,markers=markers).action)
+        self.assertEqual(self.frame(3.3,8,shift=12,markers=markers).action,'walk')
+        self.assertEqual(self.actions,['walk']*3)
+
+    def test_close_door_reappears_beside_a_distant_door_before_retreat(self):
+        self.reappearing_door(True,[(517,87,False),(945,211,True)])
+
+    def test_partly_covered_close_door_is_rechecked_before_higher_scoring_remote_sword(self):
+        self.reappearing_door(True,[(517,87,True),(945,211,False)])
+
+    def test_foreground_rechecks_a_returned_close_door_before_backing_away(self):
+        self.reappearing_door(False,[(576,87,False)])
+
+    def test_competing_nearby_swords_do_not_cancel_a_bounded_detour(self):
+        self.approach_and_cross(True)
+        markers=[(517,87,False),(590,107,True)]
+        self.assertFalse(self.frame(2.3,4,shift=10,markers=markers).action)
+        self.assertIsNone(self.h.route.retreat_probe)
+        self.assertEqual(self.frame(2.55,5,shift=10,markers=markers).action,'back')
+        self.assertEqual(self.h.route.recoveries,0)
+
+    def test_rejected_close_sword_cannot_be_recovered_from_second_place(self):
+        self.approach_and_cross(True)
+        read=self.text.words
+        def blocked(img,left,top,right,bottom,*args):
+            if left<517<right and top<112<bottom:return [('无尽战斗',517,112)]
+            return read(img,left,top,right,bottom,*args)
+        self.text.words=blocked
+        markers=[(517,87,True),(945,211,False)]
+        for i,t in enumerate((2.3,2.55,2.8),4):
+            self.assertNotEqual(self.frame(t,i,shift=i,markers=markers).action,'walk')
+            self.assertIsNone(self.h.route.retreat_probe)
+            self.assertTrue(self.h.route.recover_at)
 
     def test_wrong_fraction_drops_early_request(self):
         self.scan()

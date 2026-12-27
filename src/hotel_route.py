@@ -1311,7 +1311,7 @@ class Route:
 
     def clear_stall(self):
         self.recovery_reason=''
-        self.retreat_probe=None
+        self.retreat_probe=self.returned_crest=None
         self.move_ms=0.
         self.pillar=self.probe_view=None
         self.edge_scan=self.edge_seed=None
@@ -1485,6 +1485,12 @@ class Route:
     def find_door(self,img,g,now,reader):
         self.alternatives=[]
         hint=self.door_hint if self.last and (self.last[0] in DOORS or self.last[0]=='sidestep_supply') else None
+        # A remote sword can outscore a partly covered near one. Re-read
+        # the recovered crest locally once, never use it as a movement vote.
+        returned,self.returned_crest=self.returned_crest,None
+        if (returned and not hint and self.focus_kind=='normal'
+                and 0<now-returned[1]<=NAV_RECHECK_MAX):
+            hint=returned[0]
         # A small foreground turn on a low-sensitivity client can move the
         # committed sword by only a few pixels. Recheck it locally first.
         if (not self.background and self.after and self.after[1] in ('turn_left','turn_right')
@@ -1779,14 +1785,23 @@ class Route:
         """Cancel a pending or ongoing retreat when the nearby crest is back."""
         old,self.retreat_probe=self.retreat_probe,None
         room=(floor,self.total)
-        if (not self.background or reader is None or not self.approaching
+        if (reader is None or not self.approaching or (not self.background and self.focus_kind!='normal')
                 or self.vendor or self.inside_shop or self.approach_x is None
                 or self.focus_kind not in ('normal','hard','final','supply')
                 or self.confirmed_room!=room or not self.room_probe or self.room_probe[0]!=room
                 or not 0<now-self.room_probe[1]<=NAV_RECHECK_MAX):return
         raw=self.find_door(img,g,now,reader)
-        if (not raw or self.alternatives or raw[0]!=self.focus_kind
-                or not 295<=raw[1]<=760 or not 32<=raw[2]<155 or abs(raw[1]-self.approach_x)>240
+        if not raw:return
+        if self.alternatives:
+            # A second door outside the old approach corridor cannot
+            # explain the crest returning directly over our last walk.
+            # If two could match, keep the original bounded detour.
+            nearby=[d for d in (raw,*self.alternatives) if abs(d[1]-self.approach_x)<=240]
+            if len(nearby)!=1 or nearby[0][0]!='normal':return
+            raw=nearby[0]
+        tolerance=240 if self.background and not self.alternatives else 40
+        if (raw[0]!=self.focus_kind or abs(raw[1]-self.approach_x)>tolerance
+                or not 295<=raw[1]<=760 or not 32<=raw[2]<155
                 or self.verified_door(raw,img,g,reader,floor)!=raw):return
         self.retreat_probe=(raw,now,self.scene)
         if (not old or old[0][0]!=raw[0] or not .035<=now-old[1]<=NAV_RECHECK_MAX
@@ -1800,6 +1815,7 @@ class Route:
         self.focus_kind=raw[0]
         self.near_door=False
         self.door_hint=None
+        if self.alternatives:self.returned_crest=raw,now
         self.cross_until=0.
         return self.wait('已重新定位门标')
 
@@ -2444,7 +2460,7 @@ class Route:
         name=self.pending
         duration,self.move_ms=self.move_ms,0.
         if not name:return False
-        self.retreat_probe=None
+        self.retreat_probe=self.returned_crest=None
         self.motion.record(move,now,point=self.dispatched_point,name=name,duration_ms=duration)
         self.sent_step=name,self.door_id
         # A camera reset is not a lateral collision. A dedicated healing

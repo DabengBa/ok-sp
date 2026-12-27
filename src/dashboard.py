@@ -341,8 +341,11 @@ def daily_page(p,cfg):
         if rewards and p.daily_food.isChecked():text+='  ·  '+i18n.t('绿色消耗品最多 1 个')
         for switch in (p.daily_coffee,p.daily_food):switch.setEnabled(rewards and not p.entering)
         if p.daily_exit.isChecked():text+='  ·  '+i18n.t('完成后退出游戏、启动器和助手')
-        text+='\n'+(i18n.t('管家未指定预算时，沿用助手设置，历练上限 {budget} 点',budget=budget)
-                     if p.manager_daily_budget.isChecked() else i18n.t('管家未指定预算时，历练预算为 0 点'))
+        if p.manager_daily_budget.isChecked():p.manager_budget_reset=False
+        if problem:=p.manager_budget_problem():text+='\n'+i18n.t(problem)
+        elif p.manager_daily_budget.isChecked():
+            text+='\n'+i18n.t('管家未指定预算时，沿用助手设置，历练上限 {budget} 点',budget=budget)
+        else:text+='\n'+i18n.t('管家未指定预算时，历练预算为 0 点')
         area.parentWidget().setVisible(p.daily_spend.isChecked())
         p.daily_fee.setText(text)
         if persist and hasattr(p,'theme_selector'):

@@ -18,6 +18,34 @@ def draw(*keys):
 
 
 class EstateTest(unittest.TestCase):
+    def test_known_but_ineligible_list_skips_once_without_replaying_dispatch(self):
+        from daily import ObservationTimeout
+        city=draw('estate_city','estate_icon','home')
+        full=draw('estate_title','estate_tab','home','estate_offer','estate_full')
+        full[87:111,44:72]=200
+        self.assertEqual(dv.navigation(full),'estate_list')
+        for page,skip in ((full,True),(draw(),False)):
+            r=Mock(free=0,epoch=1,shape=(720,1280))
+            r.reader.words.return_value=[]
+            images=iter([city,city]+[page]*150)
+            now=[0.]
+            def grab():
+                r.stamp=now[0]
+                return next(images)
+            r.frame.side_effect=grab
+            r.wait.side_effect=lambda delay:now.__setitem__(0,now[0]+delay)
+            r.stable.side_effect=lambda *args,**kw:Route._read_stable(r,*args,**kw)
+            with patch('daily.clock',side_effect=lambda:now[0]):
+                if skip:
+                    Route.estate(r,'estate_city')
+                    r.home.assert_called_once()
+                    self.assertIn('跳过',r.note.call_args.args[0])
+                else:
+                    with self.assertRaises(ObservationTimeout):Route.estate(r,'estate_city')
+                    r.home.assert_not_called()
+            self.assertEqual([c.args[1] for c in r.send.call_args_list],[(1225,110)])
+            self.assertEqual(r.free,0)
+
     def test_wide_assist_requires_aligned_page_counter_and_own_button(self):
         def overview(counter='estate_free',button='estate_offer'):
             image=draw()

@@ -516,6 +516,9 @@ class Suite:
         request=copy(args)
         if args.budget_explicit:
             request.budget_source='命令行 --budget'
+        elif args.exit and (problem:=self.p.manager_budget_problem()):
+            request.budget=0
+            request.budget_source=problem
         elif args.exit and self.p.manager_daily_budget.isChecked():
             request.budget=self.p.daily_limit()
             request.budget_source='管家沿用助手设置' if request.budget else '管家沿用助手设置，清体力已关闭'

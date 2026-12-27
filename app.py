@@ -24,7 +24,7 @@ from actions import down, DEFAULTS, normalize_story_settings
 from worker import Worker
 from coffee import Coffee
 from daily import Daily
-from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT_BUDGET
+from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT_BUDGET, MAX_BUDGET
 from entry import AUTH,PERMISSION,STOP
 import launcher_ui
 import server_profile
@@ -145,6 +145,7 @@ class Panel(Shell):
         self.config_check=any(arg in sys.argv for arg in ('--self-test','--check-config'))
         self._saved_config=None
         self.config_warning=''
+        self.manager_budget_reset=False
         self.config_write_blocked=False
         self.config_corrupt_backup=None
         cfg=dict(DEFAULTS,**TASK_PREFERENCES,combat_mode='simple',theme='dark',language=i18n.DEFAULT_LANGUAGE,child_mode=False,mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
@@ -189,6 +190,13 @@ class Panel(Shell):
         if data is not None:
             legacy=isinstance(data,dict) and 'launcher_path' in data and 'launcher_setup_done' not in data
             cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
+            # A spin box normalizes invalid values on load. Do not turn its
+            # minimum or the first-run default into unattended authorization.
+            saved=data.get('daily_budget')
+            cfg['daily_budget']=min(MAX_BUDGET,max(30,cfg['daily_budget']))
+            if cfg['manager_daily_budget'] and (type(saved)!=int or saved!=cfg['daily_budget'] or saved%30):
+                cfg['manager_daily_budget']=False
+                self.manager_budget_reset=True
             from hotel_setup import migrate_hotel
             migrate_hotel(cfg,data)
             if 'cursor_sync' not in data and isinstance(data.get('vine_restore'),bool):
@@ -750,6 +758,15 @@ class Panel(Shell):
         if not self.daily_spend.isChecked():return 0
         return self.daily_budget.value()
 
+    def manager_budget_problem(self):
+        if self.manager_budget_reset:
+            return '管家预算缺失或无效，已关闭沿用。请在「每日任务」核对体力上限，再勾选「管家沿用助手体力设置」。'
+        # Changing to a weekly stage can raise the visible minimum to 60
+        # while the user's saved cap is still 30.
+        if self.manager_daily_budget.isChecked() and self.daily_limit()>self.daily_budget_preference:
+            return '管家预算不足一份，本次历练预算为 0 点。请在「每日任务」核对副本和体力上限。'
+        return ''
+
     def start_daily(self):
         if self.invalid_server:
             self.entry_note(self.config_warning)
@@ -1204,7 +1221,7 @@ def run_managed(app,win,request):
     request=win.suite.resolve_command(request)
     if request.task=='daily':
         command_log(f'每日任务 · 历练预算 {request.budget} 点 · {request.budget_source}')
-        if not request.budget_explicit and not request.budget and not win.suite.j.pending:
+        if not request.budget_explicit and not request.budget and not win.suite.j.pending and not win.manager_budget_problem():
             command_log('如需管家清体力，请在「每日任务」同时勾选「按预算清体力」和「管家沿用助手体力设置」')
     if win.suite.j.can_resume_managed(request):
         command_log('检测到上次中断的同一管家单项，符合不消费续跑条件')
@@ -1312,7 +1329,9 @@ if __name__=='__main__':
         sys.exit(run(app,Panel,RUNTIME,sys.argv[2]))
     if viewer_running(RUNTIME):
         if SCHEDULE_WAKE:sys.exit(0)
-        if not request and '--self-test' not in sys.argv:
+        if request:
+            command_log('独立桌面窗口已打开，请在里面启动助手。')
+        elif '--self-test' not in sys.argv:
             QMessageBox.information(None,i18n.t('OK-SP'),i18n.t('独立桌面窗口已打开，请在里面启动助手。'))
         sys.exit(2)
     lock=QLockFile(str(RUNTIME/'app.lock'))
@@ -1329,7 +1348,9 @@ if __name__=='__main__':
     from child_link import executor_lock
     previous=executor_lock(RUNTIME)
     if not previous.tryLock(0):
-        if not request and not SCHEDULE_WAKE:
+        if request:
+            command_log('独立桌面执行端尚未退出，请稍后再试。')
+        elif not SCHEDULE_WAKE:
             QMessageBox.information(None,i18n.t('OK-SP'),i18n.t('独立桌面执行端尚未退出，请稍后再试。'))
         sys.exit(2)
     previous.unlock()

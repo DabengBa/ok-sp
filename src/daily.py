@@ -1078,9 +1078,21 @@ class Route:
         started=False
         collected=False
         for _ in range(20):
+            idle_since=None
             def read(img):
+                nonlocal idle_since
                 action=dv.estate_action(img,self.reader,'collect' in sent,
                                         'income' in sent and not income_done,started)
+                # An occupied or disabled row may have no actionable label.
+                # Give the overview time to populate. Only skip a fresh list,
+                # never a pending reward, roster change or dispatch result.
+                if (not action and 'open' in sent and sent<={'income','income_close','open'}
+                        and dv.navigation(img)=='estate_list'):
+                    if idle_since is None or idle_since[0]!=self.epoch:
+                        idle_since=(self.epoch,clock())
+                    if clock()-idle_since[1]>=2:return ('manual',0,0)
+                    return None
+                idle_since=None
                 if not action:return None
                 if income_retry and action[0] not in ('income','income_close','open','busy','manual'):
                     return None

@@ -191,6 +191,25 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(classify([('重归白银城',80,630)]),Cue('loading'))
         self.assertFalse(classify([('剩余时间：61天23小时',94,658)]).point)
 
+    def test_global_integrity_progress_is_not_account_verification(self):
+        for label,kind in [('Verifying resource integrity...', 'resources'),
+                           ('Checking game resources 35%', 'resources'),
+                           ('Resource Verification', 'resources'),
+                           ('Downloading resources', 'resources'),
+                           ('Compiling shaders...', 'loading'), ('Loading...', 'loading'),
+                           ('Connecting to server...', 'connecting')]:
+            rows=[(label,640,615)]
+            with self.subTest(label=label):
+                self.assertEqual(classify(rows),Cue(kind))
+                for t,expected in [('登录','auth'),('一键登录','auth'),('Verification code','auth'),('Select a server','server'),
+                                   ('User agreement','review'),('Choose a character','auth')]:
+                    self.assertEqual(classify(rows+[(t,640,350)]).kind,expected)
+                self.assertEqual(classify(rows+SAVED),Cue('saved_login'))
+                self.assertFalse(classify(rows+TITLE+[('Pay $10',640,350)]).point)
+        for label in ('Account verification','Verify your email','Verification code',
+                      'Resource verification code','User verification'):
+            self.assertEqual(classify([(label,640,615)]).kind,'auth')
+
     def test_collapsed_world_controls(self):
         from daily_vision import T
         reader=Mock()
@@ -466,6 +485,10 @@ class TestEntry(unittest.TestCase):
               ('退出',1238,664),('版本号:1.0.0.36',84,682),('白银之城',630,330)]
         hint=classify(rows)
         self.assertTrue(hint.missing_caption)
+        self.assertFalse(Flow().can_send((10,10),hint))
+        with patch('entry._retry_background') as retry:
+            self.assertEqual(entry.retry_title((10,10),hint,entry.Viewport(1080,1920),Mock(),Mock()),'changed')
+            retry.assert_not_called()
         caption=classify(rows+[('CLICK TO START',635,512)])
         self.assertFalse(hint.matches(caption))
         profile=ServerProfile('global','EU')
@@ -485,6 +508,47 @@ class TestEntry(unittest.TestCase):
                                  ([(10,Cue('server'))]*7,{}),([(10,Cue('idle'))]*9,{})]:
                 self.assertFalse(self.replay(seq,profile=profile,background=True,**options)[1])
             post.assert_not_called()
+
+    def test_visible_title_wakes_once_without_using_a_missing_caption_to_enter(self):
+        from server_profile import ServerProfile
+        cn=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
+            ('退出',1238,664),('版本号:1.0.0.36',84,682)]
+        en=[('Notices',1221,181),('Settings',1218,248),('Log Out',1228,314),
+            ('Repair',1230,380),('Exit',1236,664),('Version 1.0.0.36',109,682)]
+        login=[(10,Cue('resources'))]*2+[(10,Cue('auth'))]*2
+        for menu,profile,bg in [(en,ServerProfile('global','EU'),None),
+                                (cn,entry.DEFAULT_SERVER,True),(cn,entry.DEFAULT_SERVER,None),
+                                (cn+[('白银之城',632,330)],entry.DEFAULT_SERVER,True)]:
+            caption=classify(menu+[('CLICK TO START',640,509)])
+            for count in (0,1,2):
+                with (self.subTest(channel=profile.channel,bg=bg,caption_frames=count,logo=len(menu)>6),
+                      patch('entry.wake_login_cursor',return_value=False) as physical,
+                      patch('entry.wake_background_title',return_value=True) as local):
+                    frames=login+[(10,classify(menu))]*8+[(10,caption)]*count
+                    progress=[]
+                    clicks=self.replay(frames,profile=profile,background=bg,progress=progress)[1]
+                    self.assertEqual(clicks,[(10,entry.TITLE_POINT)] if count==2 else [])
+                    local.assert_called_once()
+                    self.assertEqual(bool(local.call_args.kwargs.get('foreground')),not bg)
+                    if bg:physical.assert_not_called()
+                    if not profile.international:self.assertFalse(any('国际服' in t for t in progress))
+
+    def test_title_wake_never_uses_unstable_or_obstructed_menu(self):
+        menu=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
+              ('退出',1238,664),('版本号:1.0.0.36',84,682)]
+        hint=(10,classify(menu))
+        with (patch('entry.wake_login_cursor',return_value=False) as physical,
+              patch('entry.wake_background_title',return_value=True) as local):
+            for bg in (True,None):
+                for fault in ('验证码','选择大区','用户协议','支付','购买','Create Character',
+                              'Confirm Order','CLICK START','Other popup'):
+                    rows=[hint,(10,classify(menu+[(fault,640,509)]))]*4
+                    self.assertFalse(self.replay(rows,background=bg)[1],fault)
+                for options in (dict(launch=False),dict(denied=True),dict(f8_after=1),
+                                dict(retry_game=(10,10,100.))):
+                    self.assertFalse(self.replay([hint]*8,background=bg,**options)[1])
+            local.assert_not_called()
+            physical.assert_not_called()
 
     def test_international_layout_requires_complete_sidebar_and_no_account_dialog(self):
         labels=[('Notices',1221,181),('Settings',1218,248),('Log Out',1228,314),
@@ -563,6 +627,30 @@ class TestEntry(unittest.TestCase):
                 if case=='sent':
                     self.assertEqual(win.PostMessage.call_count,1)
                     self.assertEqual(win.PostMessage.call_args.args[:3],(10,entry.wc.WM_MOUSEMOVE,0))
+                else:win.PostMessage.assert_not_called()
+                win.SetForegroundWindow.assert_not_called()
+                api.SetCursorPos.assert_not_called()
+                api.mouse_event.assert_not_called()
+
+    def test_visible_foreground_title_posts_only_move_to_same_verified_client(self):
+        client=(10,11,123.)
+        layout=entry.Viewport(1080,1920)
+        for case in ('sent','hidden','inactive','focus_changed','reused','busy','denied','f8','resized','stop'):
+            with (self.subTest(case=case),patch('entry.w') as win,patch('entry.win32api') as api,
+                  patch('entry.is_game',return_value=True),patch('entry.locate',return_value=10),
+                  patch('entry.game_identity',side_effect=[client,(10,11,999.) if case=='reused' else client]),
+                  patch('entry.pressed',return_value=case=='busy'),patch('entry.down',return_value=case=='f8'),
+                  patch('entry.read_only',return_value=case=='denied')):
+                win.GetClientRect.return_value=(0,0,1920,900 if case=='resized' else 1080)
+                win.IsIconic.return_value=False
+                win.IsWindowEnabled.return_value=True
+                win.GetCursorInfo.return_value=(int(case!='hidden'),77,(315,211))
+                win.GetForegroundWindow.side_effect=[99 if case=='inactive' else 10,99 if case=='focus_changed' else 10]
+                stop=Mock(is_set=lambda:case=='stop',wait=lambda _:False)
+                self.assertEqual(entry.wake_background_title(client,layout,stop,foreground=True),case=='sent')
+                if case=='sent':
+                    x,y=entry.client_point(layout,(1286,1018))
+                    win.PostMessage.assert_called_once_with(10,entry.wc.WM_MOUSEMOVE,0,(y<<16)|x)
                 else:win.PostMessage.assert_not_called()
                 win.SetForegroundWindow.assert_not_called()
                 api.SetCursorPos.assert_not_called()

@@ -320,6 +320,28 @@ class StoryInput(unittest.TestCase):
 
 
 class StorySkip(unittest.TestCase):
+    def test_summary_recheck_rejects_new_dialog_even_when_button_pixels_match(self):
+        frame=pointer_frame()
+        layout=Viewport.detect(frame)
+        cam=Mock()
+        cam.grab.return_value=frame.copy()
+        reader=Vision.__new__(Vision)
+        cfg=dict(DEFAULTS,auto_combat=True,background=True,quest=True,talk=True,skip=True)
+        rows=[('剧情梗概',1280,600),('继续观看',890,1125),('跳过剧情',1670,1125)]
+        reader.words=Mock(return_value=rows)
+        seen=reader.scan(frame,cfg,pending=True)
+        self.assertEqual(seen.point,(1670,1125))
+        with patch('worker.w.GetForegroundWindow',return_value=2),patch('worker.down',return_value=False):
+            for warning in ('','确认支付','Spend 100','选择角色','验证码','用户协议','删除账号'):
+                with self.subTest(warning=warning):
+                    reader.words.return_value=rows+([(warning,1300,800)] if warning else [])
+                    self.assertEqual(story_recheck(cam,1,True,layout,frame,seen,reader=reader,cfg=cfg),
+                                     not warning)
+            for panel in ([],rows[:-1],rows[:-1]+[('跳过剧情',1750,1125)]):
+                reader.words.return_value=panel
+                self.assertFalse(story_recheck(cam,1,True,layout,frame,seen,reader=reader,cfg=cfg))
+            self.assertFalse(story_recheck(cam,1,True,layout,frame,seen))
+
     def test_chinese_confirmation_rejects_charge_account_and_extra_choices_in_either_crop(self):
         panel=[('是否跳过当前剧情？',1200,600),('取消',1000,900),('确定',1500,900)]
         guide=dict(DEFAULTS,quest=True,onboarding=True)
@@ -550,7 +572,11 @@ class SetupDeferral(unittest.TestCase):
         return w,halted,setup,vis,events
 
     def test_unknown_page_times_out_setup_check(self):
-        w,halted,setup,vis,events=self._setup_wait_worker(Seen('无法识别的页面'),0.,24)
+        reader=Vision.__new__(Vision)
+        reader.words=Mock(return_value=[])
+        seen=reader.scan(pointer_frame(),dict(DEFAULTS,skip=True,talk=True))
+        self.assertEqual(seen,Seen('等待剧情控件'))
+        w,halted,setup,vis,events=self._setup_wait_worker(seen,0.,24)
         # Setup recognition stalls must keep the existing task alive.
         self.assertTrue(w.live)
         self.assertEqual(halted,[])
@@ -560,9 +586,10 @@ class SetupDeferral(unittest.TestCase):
         setup.return_value.observe.assert_not_called()
 
     def test_story_preempts_setup_timeout(self):
-        w,halted,setup,vis,events=self._setup_wait_worker(Seen('等待剧情控件'),0.,20)
+        w,halted,setup,vis,events=self._setup_wait_worker(Seen('对话中，等待提示'),0.,20)
         self.assertTrue(w.live)
         self.assertFalse(halted)
+        self.assertFalse(any('未能识别简化模式设置页' in text for text in events))
         self.assertGreaterEqual(vis.return_value.scan.call_count,4)
         setup.return_value.preempt.assert_called()
 

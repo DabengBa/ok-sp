@@ -65,12 +65,15 @@ def story_recheck(cam,h,bg,layout,previous,seen,*,reader=None,cfg=None,opening=F
     current=task_frame(layout.frame(raw))
     if not story_pointer(h,bg,current):return False
     if seen.action in ('skip','next','space') and onboarding.multiple_choices(current):return False
-    if opening:
-        if reader is None:return False
+    # The summary's right-hand button is a skip, not a StoryConfirmation.
+    # A dialog can cover the page without changing the pixels under that button.
+    summary=seen.action=='skip' and seen.label=='剧情梗概 · 跳过剧情'
+    if opening or summary:
+        if reader is None or cfg is None:return False
         blocked,side=onboarding.screen_check(reader,current)
         if blocked or not onboarding.safe_story(seen,seen.action=='confirm',side):return False
         if seen.action!='confirm':
-            fresh=reader.scan(layout.frame(raw),cfg,False)
+            fresh=reader.scan(layout.frame(raw),cfg,summary)
             if (fresh.action!=seen.action or fresh.label!=seen.label or len(fresh.point)!=len(seen.point)
                     or any(abs(a-b)>16 for a,b in zip(fresh.point,seen.point))):return False
     if seen.action=='confirm':
@@ -1462,8 +1465,10 @@ class Worker(QObject):
                             if move in ('guard','dodge'):retry=guard.retry_label()
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+retry+'    →    '+name)
                     if setup_deferred:
+                        # The default no-controls label also contains 剧情.
+                        # Only a positive observation may extend the setup wait.
                         if (move or seen.action or task_seen is not None
-                                or any(word in seen.label for word in ('剧情','对话','跳过'))):
+                                or seen.label!='等待剧情控件' and any(word in seen.label for word in ('剧情','对话','跳过'))):
                             setup_wait=CLOCK()
                         elif setup_wait is not None and CLOCK()-setup_wait>=SETUP_WAIT:
                             raise RuntimeError(SETUP_WAIT_MESSAGE)

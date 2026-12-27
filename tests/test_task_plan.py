@@ -374,6 +374,59 @@ class Dispatch(unittest.TestCase):
         saved=Journal(folder)
         self.assertFalse(saved.pending or saved.active or saved.managed_free)
 
+    def test_manager_rejects_missing_invalid_or_zero_saved_budget_before_spinbox_defaults(self):
+        path=self.p.cfgpath
+        for saved in (None,0,'90',-1,1,2**32):
+            with self.subTest(saved=saved):
+                data=dict(daily_spend=True,manager_daily_budget=True)
+                if saved is not None:data['daily_budget']=saved
+                original=json.dumps(data).encode()
+                path.write_bytes(original)
+                with patch('sys.argv',['app.py','-t','1','-e','--check-config']):
+                    p=app.Panel()
+                try:
+                    p.timer.stop()
+                    p.window_monitor.stop()
+                    self.assertTrue(p.daily_spend.isChecked())
+                    self.assertFalse(p.manager_daily_budget.isChecked())
+                    self.assertIn('管家预算缺失或无效',p.daily_fee.text())
+                    resolve=p.suite.resolve_command
+                    request=resolve(command('-t 1 -e --headless'.split()))
+                    self.assertEqual(request.budget,0)
+                    self.assertIn('请在「每日任务」核对',request.budget_source)
+                    self.assertFalse(p.suite.command_problem(request))
+                    self.assertEqual(resolve(command('-t 1 -e --budget 60'.split())).budget,60)
+                    self.assertEqual(path.read_bytes(),original)
+                    p.daily_budget.setValue(90)
+                    p.manager_daily_budget.setChecked(True)
+                    self.assertEqual(resolve(command('-t 1 -e'.split())).budget,90)
+                    self.assertEqual(resolve(command('-t 1 -e --budget=0'.split())).budget,0)
+                finally:
+                    p.close()
+                    p.deleteLater()
+                    QCoreApplication.sendPostedEvents(p,QEvent.Type.DeferredDelete)
+
+    def test_manager_never_raises_a_saved_cap_to_the_weekly_minimum(self):
+        p,q=self.p,self.q
+        p.daily_spend.setChecked(True)
+        p.manager_daily_budget.setChecked(True)
+        p.daily_budget.setValue(30)
+        p.daily_group.setCurrentIndex(4)
+        self.assertEqual((p.daily_budget_preference,p.daily_limit()),(30,60))
+        self.assertIn('管家预算不足一份',p.daily_fee.text())
+        q.command(command('-t 1 -e'.split()))
+        plan=self.daily.call_args.args[0]
+        self.assertEqual((plan.budget,q.ledger.caps['energy']),(0,0))
+        self.assertIn('不足一份',plan.budget_source)
+        self.assertFalse(plan.coffee or plan.consumable)
+        p.entry_done('日常结束 · 共领奖 0 次')
+        self.assertEqual(q.resolve_command(command('-t 1 -e --budget 60'.split())).budget,60)
+        p.daily_group.setCurrentIndex(0)
+        self.assertEqual(q.resolve_command(command('-t 1 -e'.split())).budget,30)
+        p.daily_budget.setValue(210)
+        p.daily_group.setCurrentIndex(4)
+        self.assertEqual(q.resolve_command(command('-t 1 -e'.split())).budget,180)
+
     def test_manager_pending_charge_and_paid_runs_stay_manual(self):
         q,p=self.q,self.p
         p.daily_spend.setChecked(True)
