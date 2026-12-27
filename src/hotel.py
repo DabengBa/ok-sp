@@ -929,7 +929,8 @@ class Hotel:
             self.stage=''
         if not battle:
             stage=room_objective(g,v,img) if cfg.get('hotel_start') else room(g)
-            if not stage and now>=self.next_defeat_check and cfg.get('hotel_route'):
+            if (not stage and now>=self.next_defeat_check and cfg.get('hotel_route')
+                    and not (self.entry.target and self.entry.selecting_tab)):
                 self.next_defeat_check=now+1.
                 if defeat_page(v,img):
                     return self.checkout.stop('战斗失败，已停止，未结算。请手动选择是否重新挑战')

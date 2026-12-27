@@ -89,9 +89,10 @@ def level_info(v,img):
 
 def tier_target(v,img,tier):
     if header(v,img)!=['希尔伯特旅馆'] or tier not in TIERS:return None
-    rows=v.words(img,682,497,1275,690,.75,2)
-    hits=[(x,y) for s,x,y in rows if s==tier]
-    if len(hits)==1:return hits[0]
+    for scale in (1,2):
+        rows=v.words(img,682,497,1275,690,.75,scale)
+        hits=[(x,y) for s,x,y in rows if s==tier]
+        if len(hits)==1:return hits[0]
 
 
 def difficulty_point(img,rank):
@@ -147,6 +148,22 @@ def configurable_drops(v,img):
             '住宿激励' in names(v,img,(943,265,1093,304)))
 
 
+class _SetupReader:
+    """Memoize identical OCR crops within one StaySetup.choose() frame."""
+    def __init__(self,reader):
+        self._reader=reader
+        self._cache={}
+
+    def words(self,img,*args):
+        key=(id(img),args)
+        if key not in self._cache:
+            self._cache[key]=self._reader.words(img,*args)
+        return self._cache[key]
+
+    def __getattr__(self,name):
+        return getattr(self._reader,name)
+
+
 class StaySetup:
     """Plan one step at a time. Re-read the level before registration."""
     def __init__(self):
@@ -169,6 +186,7 @@ class StaySetup:
         if target not in ('',*TIERS) or rank not in range(len(ROMAN)) or team not in range(len(TEAMS)):
             return self.block('关卡、难度或队伍设置无效，请重新选择')
         if v is None:return None
+        v=_SetupReader(v)
         if drop_dialog(v,img):
             if drops and '打开通关奖励选择' in sent:
                 return choose_drops(v,img,drops)

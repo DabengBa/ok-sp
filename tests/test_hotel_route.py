@@ -1866,6 +1866,25 @@ class HotelSetupTests(unittest.TestCase):
         self.rows[20][1]=(TIERS[1],112,53)
         self.assertIsNone(level_info(self.v,self.a))
 
+    def test_tier_target_prefers_fast_scale_and_falls_back(self):
+        from hotel_setup import tier_target
+        calls=[]
+        def words(img,x,y,r,b,confidence,scale):
+            calls.append((x,scale))
+            if x==20:return [('希尔伯特旅馆',122,44)]
+            return [(TIERS[0],822,655)] if scale==1 else []
+        self.v.words.side_effect=words
+        self.assertEqual(tier_target(self.v,self.a,TIERS[0]),(822,655))
+        self.assertEqual(calls,[(20,2),(682,1)])
+        calls.clear()
+        def fallback(img,x,y,r,b,confidence,scale):
+            calls.append((x,scale))
+            if x==20:return [('希尔伯特旅馆',122,44)]
+            return [(TIERS[0],822,655)] if scale==2 else []
+        self.v.words.side_effect=fallback
+        self.assertEqual(tier_target(self.v,self.a,TIERS[0]),(822,655))
+        self.assertEqual(calls,[(20,2),(682,1),(682,2)])
+
     def test_select_difficulty_retries_only_on_unchanged_original_level(self):
         self.a[640:660,460:520]=220
         def step(t):return self.frame(t,hotel_difficulty=3)
