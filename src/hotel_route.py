@@ -592,7 +592,7 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
             # resemble an event door. Its label is explicit evidence; never
             # treat that patch as a door.
             near=reader.words(img,max(0,x-65),max(0,y),min(1280,x+65),
-                              min(720,y+size*2+12),.74,1.65)
+                              min(720,y+max(50,size*2+12)),.74,1.65)
             if any(t=='住宿激励' and abs(wx-x)<=30 for t,wx,wy in near):
                 continue
         # Amber wall lamps have a similar silhouette, but no white caption.
@@ -1317,8 +1317,13 @@ class Route:
                 and 35<=raw[2]<=340
                 and self.focus_kind in ('','event') and not self.inside_shop and not self.vendor
                 and reader is not None):
-            ev_labels=reader.words(img,max(0,raw[1]-65),max(0,raw[2]),
-                                   min(1280,raw[1]+65),min(720,raw[2]+50),.75,1.5)
+            ev_box=(max(0,raw[1]-65),max(0,raw[2]),
+                    min(1280,raw[1]+65),min(720,raw[2]+50))
+            ev_labels=[w for (cx0,cy0,cx1,cy1),vals in getattr(reader,'_cache',{}).items()
+                       if cx0<=ev_box[0] and cy0<=ev_box[1] and cx1>=ev_box[2] and cy1>=ev_box[3]
+                       for w in vals if ev_box[0]<=w[1]<=ev_box[2] and ev_box[1]<=w[2]<=ev_box[3]]
+            if not ev_labels:
+                ev_labels=reader.words(img,*ev_box,.75,1.5)
             target=raw if any(t in ('随机事件','施机事件') and abs(u-raw[1])<45 and abs(v-(raw[2]+22))<24 for t,u,v in ev_labels) else None
         if not target and (covered or shifted or lost_left):
             self.cross_until=0.
