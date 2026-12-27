@@ -61,7 +61,8 @@ class Arguments(argparse.ArgumentParser):
 def task_key(value):
     from config import config
     for index,(module,cls) in enumerate(config['onetime_tasks'],1):
-        key='queue' if module=='automation_ui' else module
+        short=module.rsplit('.',1)[-1]
+        key='queue' if short=='automation_ui' else short
         if value in (str(index),key,cls,cls+'Task',TASKS.get(key,'已保存的任务队列')):
             return key
     raise argparse.ArgumentTypeError('未知任务，请核对 OK-SP 任务列表')
