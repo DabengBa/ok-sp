@@ -756,7 +756,8 @@ class PhoneEvent:
             if rows or key_score>.55 or self.presses:
                 return Seen(PREFIX+'等待开启事件提示')
             labels=[(x,y) for t,x,y in reader.words(img,100,55,1255,321,.8,1.3)
-                    if t=='随机事件' and 128<x<1210 and 66<=y<315]
+                    if t=='随机事件' and 128<x<1210 and 66<=y<315
+                    and not (x<240 and 180<=y<=228)]
             if not labels:
                 crest=self.phone_crest(img,g)
                 if crest:labels=[crest]
@@ -769,9 +770,22 @@ class PhoneEvent:
                 return Seen(PREFIX+'短退寻找事件交互提示','back',(1280,720))
             if len(labels)!=1:return Seen(PREFIX+'等待随机事件标志')
             x,y=labels[0]
-            roi=g[max(0,y-94):y-6,x-43:x+43]
-            if not any(cv2.minMaxLoc(cv2.matchTemplate(roi,cv2.resize(T['event'],(s,s)),
-                           cv2.TM_CCOEFF_NORMED))[1]>.78 for s in range(19,60,4)):
+            y0,x0=max(0,y-94),max(0,x-43)
+            roi=g[y0:y-6,x0:x+43]
+            crest_ok=False
+            hud_overlap=x<240 and 220<=y<=270
+            for s in range(19,60,4):
+                _,sc,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,cv2.resize(T['event'],(s,s)),cv2.TM_CCOEFF_NORMED))
+                if sc>.78:
+                    crest_ok=True
+                    break
+                if hud_overlap and sc>.72:
+                    cx,cy=x0+u+s//2,y0+v+s//2
+                    b,_,red=img[cy-4:cy+5,cx-4:cx+5].mean(axis=(0,1))
+                    if b-red>20:
+                        crest_ok=True
+                        break
+            if not crest_ok:
                 return Seen(PREFIX+'等待核对电话标志')
             if self.steps>=15:return Seen(PREFIX+'未能靠近电话，请手动检查')
             if background and not 462<=x<=654:

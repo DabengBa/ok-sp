@@ -454,6 +454,20 @@ class RoomHandoff(unittest.TestCase):
             s=phone.approach(self.img,cv2.cvtColor(self.img,6),self.reader,t,0.,background=True)
         self.assertEqual(s.action,'near')
 
+    def test_event_phone_overlapping_left_hud_ignores_objective_duplicate(self):
+        from hotel_route import PhoneEvent,T
+        phone=PhoneEvent()
+        self.words[100]=[('随机事件',185,203),('随机事件',156,248)]
+        patch_g=cv2.resize(T['event'],(47,47))
+        # Tint blue like the live crest and add a thin bar matching the HUD line.
+        crest=np.stack([np.clip(patch_g.astype(int)+25,0,255),patch_g,np.clip(patch_g.astype(int)-25,0,255)],axis=2).astype(np.uint8)
+        crest[26:32,:]=235
+        self.img[172:219,127:174]=crest
+        g=cv2.cvtColor(self.img,cv2.COLOR_BGR2GRAY)
+        for t in (1.,1.3):
+            s=phone.approach(self.img,g,self.reader,t,0.,background=True)
+        self.assertEqual(s.action,'left')
+
     def test_unknown_event_and_disabled_route_never_press(self):
         self.words[596]=[('开启事件',734,375),('F',630,375)]
         with patch('hotel.room',return_value='lobby'):
