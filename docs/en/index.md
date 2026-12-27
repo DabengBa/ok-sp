@@ -1,6 +1,8 @@
 # Install and set up OK-SP
 
-OK-SP is a community-maintained Windows assistant for Silver Palace. It reads the game window locally. In v0.2.28 you can use the assistant in English or Simplified Chinese. **Use Simplified Chinese in the game for daily tasks, training and minigames.** With the game in English, recognition is limited to some story controls and intro quest prompts. On the global client, sign in, complete verification and select a server yourself.
+OK-SP is a community-maintained Windows assistant for Silver Palace. It reads the game window locally. You can use the assistant in English or Simplified Chinese. On the global client, sign in, complete verification and select a server yourself.
+
+**Use Simplified Chinese in the game for full daily runs, training and minigames.** With the game in English, v0.2.28 recognizes some story controls and intro quest prompts. The development build also recognizes the English menu, some City Roaming tasks, all five Detective’s Gauntlets categories, the Combat Training map and both Case Review detail pages. Combat, rewards and settlement still need end-to-end testing in English.
 
 > **Account risk** · Silver Palace prohibits third-party automation and simulated input. Using these features can lead to restrictions or a ban. Follow the game rules and avoid automated play.
 
@@ -18,10 +20,12 @@ The stable HTTP installer is also available as `ok-sp-vVERSION.exe` on [Baidu](h
 
 Exit OK-SP before installing or extracting a new copy. All three packages include the standalone PyAppify launcher. Open `ok-sp.exe`, check its location before granting Windows permissions, then click **启动应用** (Launch App). Set the official game launcher separately under **Settings → Game Launcher**.
 
+The launcher's **Auto Start** opens the assistant. Recent HTTP and portable packages also let you choose a version in the launcher and confirm the change in OK-SP. To open the game alongside OK-SP, enable **Launch the game with the assistant** in **Settings → Game Launcher**. By default, tasks launch the game when needed. Daily Tasks has a separate launch option.
+
 ## Check the window preview
 
 1. Choose **English** or **简体中文** under **Settings → Software → Language**. For the global client, open **Settings → Game Launcher → Server Settings** and select the appropriate client. You still need to select your server in the game.
-2. Use the default key bindings and a 16∶9 game window of at least 1280 × 720. Go to **Capture → Recognize Once** and check the controls at both edges of the preview. Keep the game window out of its minimized state.
+2. Use the default key bindings and windowed mode at 1280 × 720 or larger. Recent builds resize a regular game window to 16∶9 by default. Your desktop resolution stays the same. You can turn this off under **Settings → Game Launcher**. Go to **Capture → Recognize Once** and check the controls at both edges of the preview. Keep the game window visible or in the background.
 3. Click a task name to review its settings. With the assistant or game in the foreground, **F8** starts enabled trigger tasks. Start manual tasks on their own pages. Press **F8** during a task to stop it. **Esc** stays assigned to the game.
 
 ## Daily tasks and spending limits
@@ -35,6 +39,8 @@ Exit OK-SP before installing or extracting a new copy. All three packages includ
 ## Scheduled tasks and rewards
 
 Open **Scheduled Tasks**, add tasks in the desired order and select **Save Plan**, then **Run Saved Queue**. To launch the game automatically, put **Daily Tasks** first and enable **Launch & Enter Game**. **Allow spending per task settings** is off by default.
+
+Disabling the schedule keeps unfinished tasks in the queue. If OK-Manager reports an unfinished run, open the same installation of OK-SP and scroll down to **Scheduled Tasks → Run & Recovery**. Check pending charges in **Resources & Ledger** before you resume or skip a task. The development build adds a shortcut at the top of the page.
 
 - **Skip coffee rewards on handoff** and **Skip Crimson Vine defeat rewards** are off by default. The queue pauses to preserve those rewards. If you enable either option, the current task must have no reward budget and no Leisure spent. Coffee requires an immediate handoff after the final round. A pause, cooldown or restart keeps the coffee reward for manual review. Crimson Vine requires a confirmed loss from this attempt. Both options require a next task. Skipped rewards are lost permanently.
 - **Auto-Retry on Loss** and **Claim Rewards** in Crimson Vine work independently. To keep the reward after the first defeat, turn both off and leave the handoff option off. In-game shop purchases use separate clues, outside the reward budget.
