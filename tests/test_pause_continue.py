@@ -357,7 +357,8 @@ class AffairsPause(TestCase):
         self.finished=[]
         task.finished.connect(self.finished.append)
         attempts=[]
-        def build(*args):
+        def build(*args,capture_hud):
+            self.assertIs(capture_hud,args[0].raw)
             instance=Mock()
             def serve():
                 if len(attempts)==1:

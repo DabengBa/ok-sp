@@ -64,6 +64,7 @@ class Roam(unittest.TestCase):
             affairs.return_value.wait.return_value=('world',None)
             affairs.return_value.spent=0
             roam.run_coffee(route)
+            self.assertIs(affairs.call_args.kwargs['capture_hud'],bridge.return_value.raw)
             self.assertTrue(bridge.call_args.args[3])
             self.assertFalse(bridge.call_args.kwargs['cursor_sync'])
             bridge.return_value.close.assert_called_once()

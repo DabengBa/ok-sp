@@ -941,7 +941,7 @@ class CoffeeOrders:
 
 class Affairs:
     """Advance only after verifying the destination of each input."""
-    def __init__(self,bridge,bot,report,plan,reader):
+    def __init__(self,bridge,bot,report,plan,reader,*,capture_hud=None):
         self.plan = plan
         self.quick_verified=False
         self.v = reader
@@ -953,6 +953,18 @@ class Affairs:
         self.bot = bot
         self.report = report
         self.last_frame=None
+        self._capture_hud=capture_hud
+
+    def hud_frame(self):
+        # The recipe matcher needs 2730x1536. Enlarging a bill to that size
+        # before returning to 720p can erase the "1" in a balance like 81/300.
+        # A legacy screen provider has only grab(), already at recipe scale.
+        return self._capture_hud() if self._capture_hud is not None else self.bridge.grab()
+
+    def order_frame(self,frame):
+        if self._capture_hud is None:return frame
+        cfg=self.bridge.config
+        return core.normalize_frame(frame,cfg.baseline,cfg.aspect_tolerance)
 
     @property
     def manual(self):
@@ -965,13 +977,13 @@ class Affairs:
         last = None
         while time.monotonic()<deadline:
             try:
-                frame = self.bridge.grab()
+                frame = self.hud_frame()
             except (StaleFrame,CaptureUnavailable):
                 last = None
                 self.pause(.15)
                 continue
-            self.last_frame = frame
-            g = gray720(frame)
+            self.last_frame = color720(frame)
+            g = gray720(self.last_frame)
             name,point = cafe_entry(g,self.v)
             if not name:name = service_screen(g,self.v)
             if (not name and self.plan and self.plan.mode=='peak'
@@ -1001,7 +1013,8 @@ class Affairs:
                     if world(g) or (not active(g) and all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h'))):
                         name = 'world'
             if not name and allow_session:
-                obs = self.bot.analyzer.analyze(frame)
+                order_frame=self.order_frame(frame)
+                obs = self.bot.analyzer.analyze(order_frame)
                 if obs.step:
                     name = 'playing'
                     # Two different steps across a transition do not confirm an order.
@@ -1012,7 +1025,7 @@ class Affairs:
                             self.pause(.08)
                             continue
                         point=(point,obs.clicks,obs.marker_states)
-                elif self.plan is None and self.bot.analyzer.detect_entry(frame).is_menu:
+                elif self.plan is None and self.bot.analyzer.detect_entry(order_frame).is_menu:
                     name = 'menu'
             if not name and 'return_ui' in allowed:
                 from return_navigation import available
@@ -1097,7 +1110,7 @@ class Affairs:
 
     def entry_target(self,source):
         from vine_entry import menu_target,affairs_target
-        frame=self.bridge.grab()
+        frame=self.hud_frame()
         g=gray720(frame)
         if source in _MENU_ACTIONS:
             page,_,point=_MENU_ACTIONS[source]
@@ -1108,7 +1121,7 @@ class Affairs:
         if source in ('daily','peak'):
             if service_screen(g)!=source or (source=='daily' and not visible(g,'lesson')):
                 return False
-            if not self.bot.analyzer.detect_entry(frame).is_menu:
+            if not self.bot.analyzer.detect_entry(self.order_frame(frame)).is_menu:
                 return False
             if self.plan.budget:
                 available=balance(self.v,color720(frame),menu=True)
@@ -1170,7 +1183,7 @@ class Affairs:
             from return_navigation import recover
             def click(point,check):
                 return click720(self.bridge,*point,entry_check=check)
-            recover(self.bridge.grab,click,lambda:self.bridge.interact('menu'),self.pause,self.report,reader=self.v)
+            recover(self.hud_frame,click,lambda:self.bridge.interact('menu'),self.pause,self.report,reader=self.v)
             stage,frame=self.wait({'world','game_menu'},8,'返回后未确认咖啡工坊起点')
         if self.manual:
             # A settlement already present on entry may predate this queue or a crash.
@@ -1236,7 +1249,7 @@ class Affairs:
             raise core.BotError('跳过奖励与当前设置冲突，未操作')
 
         def target():
-            frame=self.bridge.grab()
+            frame=self.hud_frame()
             g=gray720(frame)
             if action=='score':
                 # Blank space above the button row, away from replay and claim.
@@ -1347,9 +1360,9 @@ class Affairs:
             try:
                 stage,frame = self.wait({self.plan.mode},6,'未能切换营业模式')
             except CafePageTimeout as exc:
-                if self.plan.mode=='peak' and peak_blocked_menu(gray720(self.bridge.grab())):
+                if self.plan.mode=='peak' and peak_blocked_menu(gray720(self.hud_frame())):
                     self.pause(.2)
-                    if peak_blocked_menu(gray720(self.bridge.grab())):
+                    if peak_blocked_menu(gray720(self.hud_frame())):
                         raise CafePeakUnavailable('峰值营业未解锁或入口无响应') from exc
                 raise
         if stage=='daily' and not visible(gray720(frame),'lesson'):
@@ -1370,11 +1383,11 @@ class Affairs:
                 return 'insufficient'
             if available is None or available-self.plan.reserve < self.minimum:
                 raise core.BotError('空闲行程不足或余额无法识别，未开局')
-        if not self.bot.analyzer.detect_entry(frame).is_menu:
+        if not self.bot.analyzer.detect_entry(self.order_frame(frame)).is_menu:
             if self.plan.daily_activity and stage=='peak':
                 self.pause(.25)
-                fresh=self.bridge.grab()
-                if screen_name(gray720(fresh))=='peak' and not self.bot.analyzer.detect_entry(fresh).is_menu:
+                fresh=self.hud_frame()
+                if screen_name(gray720(fresh))=='peak' and not self.bot.analyzer.detect_entry(self.order_frame(fresh)).is_menu:
                     raise CafePeakUnavailable('峰值营业的开始按钮不可用')
             raise core.BotError('开始制作按钮未通过复核')
         self.report(('理论与实践' if stage=='daily' else '峰值营业')+' · 开始制作')
@@ -1411,7 +1424,7 @@ class Affairs:
                 deadline=time.monotonic()+2.5
                 last=None
             try:
-                frame = color720(self.bridge.grab())
+                frame = color720(self.hud_frame())
                 current = bill(self.v,frame,self.plan.mode)
                 if not current and screen_name(gray720(frame)) not in ('','claim','settling'):
                     raise LeisureLedgerError('咖啡结算页已变化，未继续操作')
@@ -1472,11 +1485,11 @@ class Affairs:
         self.coins += charge.coins
         if self.manual:round_checkpoint(ledger,self.done)
         self.report(f'已核对 {charge.coins} 银币 · 空闲行程剩余 {after}')
-        click720(self.bridge,469,660,entry_check=lambda: screen_name(gray720(self.bridge.grab()))=='receipt')
+        click720(self.bridge,469,660,entry_check=lambda: screen_name(gray720(self.hud_frame()))=='receipt')
         return after
 
     def same_bill(self,charge):
-        return self.matches_bill(color720(self.bridge.grab()),charge)
+        return self.matches_bill(color720(self.hud_frame()),charge)
 
     def matches_bill(self,img,charge):
         self.check_account(img)
@@ -1504,7 +1517,7 @@ class Affairs:
                 expires=time.monotonic()+2.5
             self.check_window()
             try:
-                img = color720(self.bridge.grab())
+                img = color720(self.hud_frame())
             except (CaptureUnavailable,StaleFrame):
                 self.pause(.16)
                 continue
@@ -1642,9 +1655,9 @@ class Affairs:
         """Leave enough evidence to identify an unrecognised results layout."""
         try:
             try:
-                frame=self.bridge.grab()
+                frame=self.hud_frame()
             except Exception as exc:
-                # Stopping the task can make bridge.grab() raise immediately.
+                # Stopping the task can make the next capture fail immediately.
                 # Keep the last frame that wait() actually saw for diagnosis.
                 frame=getattr(self,'last_frame',None)
                 if frame is None:raise

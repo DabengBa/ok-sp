@@ -80,6 +80,47 @@ class CoffeeTallPanel(TestCase):
                 a[round(276*base/720)+extra//2:round(397*base/720)+extra//2]=32
                 self.assertNotEqual(service_screen(gray720(self.bridge.grab())),'claim')
 
+    def test_wait_and_recheck_bill_use_same_pixels_as_final_click(self):
+        from affairs import Affairs,Bill,Plan,LeisureLedgerError
+        from tests.test_coffee_takeover import reward
+        b=self.bridge
+        native=cv2.cvtColor(reward(),cv2.COLOR_GRAY2BGR)
+        # A one-pixel stroke on the HUD must survive every prepayment check.
+        native[32:48,1183]=249
+        b.cam.grab.return_value=native
+        task=Affairs(b,Mock(),Mock(),Plan('daily',1,20),Mock(),capture_hud=b.raw)
+        task.check_account=Mock()
+        task.pause=Mock()
+        expected=Bill(81,1,1,20,20000,False)
+        with patch('affairs.bill',return_value=expected) as read, \
+             patch.object(b,'grab',side_effect=AssertionError('bill resampled as recipe')):
+            state,frame=task.wait({'claim'},2,'missing bill',allow_session=True)
+            self.assertEqual(state,'claim')
+            np.testing.assert_array_equal(frame,native)
+            self.assertEqual(task.read_bill(),expected)
+            self.assertTrue(task.same_bill(expected))
+            self.assertEqual(read.call_count,3)
+            for operation in read.call_args_list:
+                np.testing.assert_array_equal(operation.args[1],native)
+            read.return_value=replace(expected,balance=8)
+            with self.assertRaises(LeisureLedgerError):task.same_bill(expected)
+        self.assertEqual(b.cam.grab.call_count,6)
+        b._input.assert_not_called()
+
+    def test_order_analysis_keeps_recipe_scale_without_a_second_capture(self):
+        from affairs import Affairs,Plan
+        b=self.bridge
+        b.cam.grab.return_value=np.zeros((720,1280,3),np.uint8)
+        bot=Mock()
+        bot.analyzer.analyze.return_value.step='step1'
+        task=Affairs(b,bot,Mock(),Plan('daily',1,0),Mock(),capture_hud=b.raw)
+        task.pause=Mock()
+        self.assertEqual(task.wait({'playing'},2,'no recipe',allow_session=True)[0],'playing')
+        self.assertEqual(b.cam.grab.call_count,2)
+        for obs in bot.analyzer.analyze.call_args_list:
+            self.assertEqual(obs.args[0].shape[:2],tuple(reversed(b.config.baseline)))
+        b._input.assert_not_called()
+
     def light(self,index):
         r=self.rects[index]
         centre=(round((r.x+r.w/2)*1280/2730),round((r.y+r.h/2)*720/1536))

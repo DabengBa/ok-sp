@@ -99,6 +99,13 @@ class Ownership(unittest.TestCase):
         q.resume()
         self.handoff(False)
 
+    def test_missing_live_handoff_state_keeps_the_reward(self):
+        self.q.start()
+        self.p.coffee_done(self.result())
+        self.assertTrue(self.q.coffee_exit)
+        del self.q.coffee_exit
+        self.handoff(False)
+
     def test_saved_round_count_is_not_a_live_claim_page(self):
         q=self.q
         q.start()

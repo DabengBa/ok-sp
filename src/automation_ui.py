@@ -929,7 +929,9 @@ class Suite:
         return self.run_identity==identity
 
     def transfer(self,h):
-        if self.coffee_exit and (not h or QApplication.activeModalWidget()):
+        # A running handoff has already consumed its one-shot authorization.
+        # A read-only retry must never require a prior coffee run.
+        if not self.handoff and getattr(self,'coffee_exit',None) and (not h or QApplication.activeModalWidget()):
             self.coffee_exit=None
         if self.running and self.awaiting and h and not self.account_mode and not self.same_client(h):
             self.interrupt('交接时游戏进程已变化，请核对后继续')
@@ -972,7 +974,7 @@ class Suite:
             if key=='vine' and not p.vine_enter.isChecked():
                 self.interrupt('请先开启红藤「自动进入牌桌」，再继续队列')
                 return
-            skip_coffee=bool(self.coffee_exit and self.j.exit_from=='coffee' and not self.resume_transfer
+            skip_coffee=bool(getattr(self,'coffee_exit',None) and self.j.exit_from=='coffee' and not self.resume_transfer
                              and not self.stopping and not self.pause_after and not self.j.accounts.pending
                              and not self.j.blocked and self.coffee_exit==self.coffee_context())
             self.coffee_exit=None

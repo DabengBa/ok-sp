@@ -562,7 +562,7 @@ class Coffee(QObject):
                     bridge.coffee_click=True
                     bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.daily_activity else None)
                     bot.screen=bot.input=bridge
-                    task=Affairs(bridge,bot,self.event.emit,plan,Vision())
+                    task=Affairs(bridge,bot,self.event.emit,plan,Vision(),capture_hud=bridge.raw)
                     task.ledger=ledger
                     for name,value in cafe_state.items():setattr(task,name,value)
                     return task.run()

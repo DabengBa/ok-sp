@@ -302,7 +302,7 @@ def run_coffee(route):
         bot=CafeBot(cfg,retry_cursor=route.plan.cursor_sync)
         bot.screen=bot.input=bridge
         task=Affairs(bridge,bot,route.note,Plan('peak',1,ACTIVITY_CAP,daily_activity=True,
-                                              retry_cursor=route.plan.cursor_sync),route.reader)
+                                              retry_cursor=route.plan.cursor_sync),route.reader,capture_hud=bridge.raw)
         # Affairs owns the actual claim click and verifies both coins and balance.
         task.ledger=resource_ledger(route)
         try:
