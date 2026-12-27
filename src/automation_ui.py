@@ -146,6 +146,7 @@ class Suite:
         self.handoff=None
         self.stopping=False
         self.vine_loss_exit=False
+        self.coffee_run=self.coffee_exit=None
         self.ledger=None
         self.recovering=False
         self.resume_transfer=False
@@ -277,7 +278,7 @@ class Suite:
         self.paid=toggle(j.paid,'允许按任务设置消费')
         row(fields,self.paid,label('允许按各任务设置消耗体力及补活跃物品'))
         self.skip_coffee=toggle(j.skip_coffee,'交接时跳过咖啡奖励')
-        row(fields,self.skip_coffee,label('咖啡交接时放弃未领取的奖励，跳过后无法补领',13,wrap=True))
+        row(fields,self.skip_coffee,label('咖啡仅在本次无消费局直接交接时放弃奖励。跳过后无法补领。',13,wrap=True))
         self.skip_vine_loss=toggle(j.skip_vine_loss,'红藤失败后放弃奖励')
         row(fields,self.skip_vine_loss,label('仅在队列交接时退出失败结算，退出后无法补领。关闭时保留奖励并暂停队列。',13,wrap=True))
         row(fields,btn('保存计划',self.save))
@@ -560,6 +561,7 @@ class Suite:
                                                 no_shop=no_shop)):
             return False
         self.spending=spend if rotation else self.j.paid and cli is None
+        self.coffee_run=self.coffee_exit=None
         self.run_identity=None
         self.recovering=resume and bool(self.j.active)
         self.resume_transfer=False
@@ -591,6 +593,7 @@ class Suite:
             key=self.j.pending[0]
             wait=self.j.cycles.wait(key)
             if wait:
+                self.coffee_exit=None
                 self.cooling=True
                 self.p.refresh_power()
                 self.show_plan(f'间隔或冷却中 · {TASKS[key]} 还需等待 {wait} 秒')
@@ -745,6 +748,7 @@ class Suite:
         self.original_budgets={}
         self.recovering=bool(self.j.active)
         self.resume_transfer=self.j.exit_from in TASKS
+        self.coffee_run=self.coffee_exit=None
         self.run_identity=None
         if self.j.rotation:
             if not self.configure_run():return
@@ -782,6 +786,7 @@ class Suite:
     def interrupt(self,reason='队列已暂停'):
         self.command_result=self.stop_reason or reason
         self.vine_loss_exit=False
+        self.coffee_run=self.coffee_exit=None
         self.stop_reason=''
         if self.handoff:self.handoff.stop.set()
         self.cooling=False
@@ -825,8 +830,20 @@ class Suite:
                         rounds=None if caps.get('leisure') else (p.vine_rounds.value() or 1))
         return {}
 
+    def coffee_context(self):
+        """Bind an unpaid result to this live client and rotation entry only."""
+        if not self.running or self.j.skip_coffee is not True or not self.j.pending:return
+        if self.account_mode:
+            identity=self.rotation_ui.identity
+            uid=self.j.rotation['entries'][0]['uid']
+        else:
+            identity=self.run_identity
+            uid=''
+        if identity:return self.j,identity,uid,self.j.pending[0]
+
     def launch(self,resume=False):
         self.vine_loss_exit=False
+        self.coffee_run=self.coffee_exit=None
         if self.account_mode:
             identity=self.rotation_ui.identity
             if not identity or locate()!=identity[0] or game_identity(identity[0])!=identity:
@@ -845,6 +862,7 @@ class Suite:
         caps=self.budgets.get(key,self.caps(key,False))
         if not self.store(lambda:self.j.accounts.open(key,caps,self.round_settings(key,caps))):return
         self.ledger=self.j.accounts.current
+        if key=='coffee':self.coffee_run=self.coffee_context()
         self.attempt=(key,time.monotonic(),self.ledger.row['spent'].copy())
         self.recent.clear()
         self.stopping=False
@@ -875,11 +893,19 @@ class Suite:
             self.interrupt('已暂停 · '+text)
             if self.j.accounts.pending:self.review_required()
             return
+        skip_coffee=bool(key=='coffee' and self.coffee_run and not self.pause_after
+                         and self.coffee_run==self.coffee_context()
+                         and self.ledger and self.ledger is j.accounts.current
+                         and self.ledger.can_skip_coffee(text))
+        self.coffee_run=None
         self.collect('跳过' if loss_exit else '完成')
         self.ledger=None
         cycle=self.j.cycles.index
         if not self.store(self.j.advance):return
         self.vine_loss_exit=loss_exit
+        # advance() may have moved to the next account. Only the immediate
+        # handoff to this specific successor may finish the previous result.
+        self.coffee_exit=self.coffee_context() if skip_coffee and j.pending else None
         if self.account_mode and self.j.rotation['first']:
             if not self.configure_run():return
         elif self.j.cycles.index!=cycle:
@@ -903,6 +929,8 @@ class Suite:
         return self.run_identity==identity
 
     def transfer(self,h):
+        if self.coffee_exit and (not h or QApplication.activeModalWidget()):
+            self.coffee_exit=None
         if self.running and self.awaiting and h and not self.account_mode and not self.same_client(h):
             self.interrupt('交接时游戏进程已变化，请核对后继续')
             return
@@ -944,7 +972,11 @@ class Suite:
             if key=='vine' and not p.vine_enter.isChecked():
                 self.interrupt('请先开启红藤「自动进入牌桌」，再继续队列')
                 return
-            self.handoff=Handoff(h,self.j.exit_from,self.j.skip_coffee,self.hotel_target(),
+            skip_coffee=bool(self.coffee_exit and self.j.exit_from=='coffee' and not self.resume_transfer
+                             and not self.stopping and not self.pause_after and not self.j.accounts.pending
+                             and not self.j.blocked and self.coffee_exit==self.coffee_context())
+            self.coffee_exit=None
+            self.handoff=Handoff(h,self.j.exit_from,skip_coffee,self.hotel_target(),
                                  self.initial,p.buttons['background'].isChecked(),p.cursor_sync,mouse_guard=p.mouse_guard)
             self.handoff.resume_transfer=self.resume_transfer
             self.handoff.skip_vine_loss=self.vine_loss_exit and self.j.skip_vine_loss

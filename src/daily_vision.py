@@ -1252,11 +1252,21 @@ def travel(v,img,plan,evidence=None):
             return (994,659)
     return wait('未确认「快速移动」或「前往」与追踪按钮')
 
-def cafe_exit_dialog(v,img):
-    rows=sorted(v.words(img,370,242,921,472,.85,2),key=lambda p:(p[2]//40,p[1]))
+def cafe_exit_dialog(v,img,layout=None):
+    """Return the observed Exit label in HUD coordinates, never a predicted click."""
+    rows=v.words(img,370,242,921,472,.85,2)
+    if len(rows)!=4:return None
     expected=(('结束经营',640,276),('是否退出咖啡工坊',636,352),('返回',526,427),('退出',754,427))
-    return len(rows)==4 and all(s.rstrip('？?')==label and abs(x-u)<14 and abs(y-t)<10
-                                for (s,x,y),(label,u,t) in zip(rows,expected))
+    points={s.rstrip('？?'):(x,y) for s,x,y in rows}
+    if points.keys()!={key for key,_,_ in expected}:return None
+    if abs(points['返回'][1]-points['退出'][1])>8:return None
+    # Accept one consistent layout for all four labels. The dialog can be
+    # centre-anchored while the surrounding HUD is stretched vertically.
+    def matches(project):
+        return all(abs(points[key][0]-x)<14 and abs(points[key][1]-project(y))<10
+                   for key,x,y in expected)
+    if matches(lambda y:y) or (getattr(layout,'tall_hud',False) is True and matches(layout.centered_y)):
+        return tuple(map(int,points['退出']))
 
 def pin_dialog(v,img):
     # Only the free travel confirmation after 前往. Never accept generic dialogs.

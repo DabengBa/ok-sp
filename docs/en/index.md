@@ -36,7 +36,7 @@ Exit OK-SP before installing or extracting a new copy. All three packages includ
 
 Open **Scheduled Tasks**, add tasks in the desired order and select **Save Plan**, then **Run Saved Queue**. To launch the game automatically, put **Daily Tasks** first and enable **Launch & Enter Game**. **Allow spending per task settings** is off by default.
 
-- If the next task needs to take over, the queue normally pauses to preserve unclaimed coffee rewards or Crimson Vine defeat rewards. **Skip coffee rewards on handoff** and **Skip Crimson Vine defeat rewards** both default to off. Each only applies during a queue handoff. Crimson Vine also requires a confirmed loss from this attempt, no reward budget and no Leisure spent. A standalone task, an old result or the last task with no successor will not trigger it. Leaving the results screen this way forfeits the reward permanently.
+- **Skip coffee rewards on handoff** and **Skip Crimson Vine defeat rewards** are off by default. The queue pauses to preserve those rewards. If you enable either option, the current task must have no reward budget and no Leisure spent. Coffee requires an immediate handoff after the final round. A pause, cooldown or restart keeps the coffee reward for manual review. Crimson Vine requires a confirmed loss from this attempt. Both options require a next task. Skipped rewards are lost permanently.
 - **Auto-Retry on Loss** and **Claim Rewards** in Crimson Vine work independently. To keep the reward after the first defeat, turn both off and leave the handoff option off. In-game shop purchases use separate clues, outside the reward budget.
 
 ## Hotel and combat

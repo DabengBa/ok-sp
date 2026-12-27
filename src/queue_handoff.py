@@ -38,7 +38,7 @@ def _vine_defeat(g, img, reader):
     return ('vine_review',())
 
 
-def exit_step(img,reader,previous,skip_coffee):
+def exit_step(img,reader,previous,skip_coffee,*,layout=None):
     """Return a stable, page-specific instruction; never infer an exit from Esc alone."""
     g=dv.gray(img)
     state=dv.navigation(img)
@@ -47,12 +47,13 @@ def exit_step(img,reader,previous,skip_coffee):
     if previous=='coffee':
         screen=affairs.service_screen(g,reader)
         if screen=='claim' and affairs.can_skip_exit(g):
-            return ('skip',(414,659)) if skip_coffee else ('manual',())
+            return ('skip',(414,659)) if skip_coffee is True else ('manual',())
         if screen in ('receipt','failed'):return ('receipt',(470,659))
         if screen in ('daily','peak'):return ('cafe',(1230,42))
-        if dv.cafe_exit_dialog(reader,img):return ('leave_cafe',(754,427))
+        point=dv.cafe_exit_dialog(reader,img,layout)
+        if point:return ('leave_cafe',point)
         point=affairs.coffee_skip_prompt(img,g,reader)
-        if point:return ('confirm_skip',point) if skip_coffee else ('manual',())
+        if point:return ('confirm_skip',point) if skip_coffee is True else ('manual',())
     if previous=='vine':
         loss=_vine_defeat(g,img,reader)
         if loss:return loss
@@ -68,13 +69,20 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
     sent=set()
     last_back=None
 
+    def coffee_authorized():
+        return (skip_coffee is True and previous=='coffee'
+                and getattr(getattr(route,'job',None),'paused',False) is not True)
+
+    def current_step(img):
+        return exit_step(img,route.reader,previous,coffee_authorized(),layout=vars(route).get('shape'))
+
     def vine_close(img):
         target=return_navigation.observe(img,reader=route.reader)
         if target and target[0]=='close':return target[1]
 
     for _ in range(7):
         def read(img):
-            result=exit_step(img,route.reader,previous,skip_coffee)
+            result=current_step(img)
             if result and result[0] not in sent:return result
             # The first Esc can land during a portrait/level transition.
             # A repeated, stable selection screen may still have a usable X.
@@ -117,6 +125,15 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
             continue
         if name=='confirm_skip' and 'skip' not in sent:
             raise RuntimeError('非本次发起的跳过确认，已保留奖励')
+        if previous=='coffee' and name in ('skip','confirm_skip','receipt','cafe','leave_cafe'):
+            if name in ('skip','confirm_skip') and not coffee_authorized():
+                raise RuntimeError('保留咖啡奖励，请自行处理并回到大世界后继续')
+            def verify(img,expected=(name,point)):
+                if current_step(img)==expected:
+                    return expected[1]
+            route.coffee_click(point,verify)
+            sent.add(name)
+            continue
         sent.add(name)
         if name=='home':route.home()
         elif name=='vine_close':
@@ -149,7 +166,8 @@ def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_tran
             route.home()
             state='world'
     else:
-        if return_world(route,previous,skip_coffee,allow_desk=bool(hotel_target and resume_transfer),
+        if return_world(route,previous,skip_coffee is True and not resume_transfer,
+                        allow_desk=bool(hotel_target and resume_transfer),
                         skip_vine_loss=skip_vine_loss)=='desk':
             return
     if hotel_target:
@@ -202,9 +220,12 @@ class Handoff:
                                 handoff_check=recheck,paused=False)
             route=Route(job,self.h)
             try:
+                if self.options[0]=='coffee':
+                    route.frame_adapter=affairs.coffee_result_frame
                 if self.account:
                     from account_switch import switch
                     previous,skip,target,_=self.options
+                    skip=skip is True and not self.resume_transfer and not self.account.get('resume')
                     if previous:return_world(route,previous,skip,allow_login=self.account['allow_switch'],
                                              skip_vine_loss=self.skip_vine_loss)
                     check()

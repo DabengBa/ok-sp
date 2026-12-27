@@ -3,6 +3,7 @@ import logging
 import re
 import time
 from collections import Counter
+from game_text import dialog_conflict
 from dataclasses import dataclass
 import cv2
 import numpy as np
@@ -265,6 +266,7 @@ def loss_receipt(g):
 
 
 def skip_dialog(text):
+    if dialog_conflict(text,'skip'):return None
     question=''.join(t for t,_,y in text if y<405)
     if '奖励' not in question or not any(t in question for t in ('放弃','跳过')):
         return None

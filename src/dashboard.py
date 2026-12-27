@@ -485,7 +485,7 @@ def capture(p,cfg):
     stack=page(p,'capture','窗口采集')
     bar=card(stack)
     p.probe_button=control(Icon.CAMERA,'仅识别一次',p.probe,True)
-    form(bar,Icon.GAME,'白银之城','自动适配 16∶9、16∶10 和超宽窗口。最小化时暂停采集。',p.probe_button)
+    form(bar,Icon.GAME,'白银之城','建议 16∶9。16∶10 或超宽窗口如有偏差，请切回 16∶9。最小化时暂停采集。',p.probe_button)
     strip=line(stack)
     preview=card(strip)
     p.pic=QLabel()

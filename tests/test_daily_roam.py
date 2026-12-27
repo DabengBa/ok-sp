@@ -68,6 +68,31 @@ class Roam(unittest.TestCase):
             self.assertFalse(bridge.call_args.kwargs['cursor_sync'])
             bridge.return_value.close.assert_called_once()
 
+    def test_daily_coffee_rechecks_menu_before_closing_and_after_cursor_wait(self):
+        from tests.test_coffee_entry import scene
+        menu=scene('cafe','daily','start','lesson')
+        changed=scene('complete','claim','chest')
+        for current in (menu,changed):
+            with self.subTest(changed=current is changed),patch('coffee.core.load_config'), \
+                 patch('coffee.Bridge') as bridge,patch('affairs.CafeBot'),patch('affairs.Affairs') as task:
+                route=Mock(plan=dv.Plan(background=True,cursor_sync=True))
+                task.return_value.wait.return_value=('daily',menu)
+                task.return_value.spent=0
+                b=bridge.return_value
+                b.config.baseline=(1280,720)
+                b.grab.side_effect=[current,changed]
+                if current is changed:
+                    with self.assertRaisesRegex(RuntimeError,'营业菜单状态变化'):
+                        roam.run_coffee(route)
+                    b.click.assert_not_called()
+                else:
+                    def click(point,*,entry_check):
+                        self.assertEqual(point,(1230,42))
+                        self.assertFalse(entry_check())
+                    b.click.side_effect=click
+                    roam.run_coffee(route)
+                    b.click.assert_called_once()
+
     def test_rows_do_not_mix_progress(self):
         rows=[('累计消耗150点精力',434,225),('进度0/150',410,273),
               ('使用任意1个消耗品',435,337),('进度0/1',410,385),

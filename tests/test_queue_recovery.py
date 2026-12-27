@@ -458,7 +458,8 @@ class Flow(unittest.TestCase):
         self.assertTrue(p.brewing)
         p.coffee_done('已完成 1 局')
         args=self.transfer('coffee')
-        self.assertTrue(args[2] and args[3] and p.hotel_active)
+        self.assertFalse(args[2])  # A completion string cannot authorize discarding a reward.
+        self.assertTrue(args[3] and p.hotel_active)
         p.halt('已退房并返回大世界')
         self.transfer('hotel')
         self.assertTrue(p.vine_active)
@@ -710,6 +711,64 @@ class ExitPages(unittest.TestCase):
         self.assertFalse(job.verified)
         self.assertEqual(job.error,'failed')
 
+    def test_tall_coffee_handoff_reads_reward_without_authorizing_skip(self):
+        import cv2
+        import daily
+        from affairs import T,gray720,service_screen
+        from tests.test_coffee_takeover import reward
+        from tests.test_vine_entry import paste
+        from viewport import Viewport,task_frame
+
+        def sample(w,h,*,fee=True):
+            source=reward()
+            if fee:paste(source,T['fee'],*T['xy_fee'])
+            base=round(w*9/16)
+            scaled=cv2.resize(source,(w,base))
+            raw=np.full((h,w),31,np.uint8)
+            a,b=round(245*base/720),round(553*base/720)
+            # A small native offset inside the normal template search area
+            # puts the top of the chest in the compressed HUD band.
+            for start,end,offset in ((0,a,0),(a,b,(h-base)//2-3),(b,base,h-base)):
+                raw[start+offset:end+offset]=scaled[start:end]
+            return cv2.cvtColor(raw,cv2.COLOR_GRAY2BGR)
+
+        reader=Mock()
+        reader.words.return_value=[]
+        def capture(native,previous):
+            job=handoff.Handoff(11,previous,False,'',False,True,False)
+            frames=[]
+            def observe(route,*args,**kwargs):
+                route.valid=lambda *_:True
+                route.cam.grab.return_value=native
+                frames.append(route.frame())
+                self.assertEqual(route.shape,Viewport.detect(native))
+            with (patch.object(handoff,'locate',return_value=11),
+                  patch.object(handoff,'read_only',return_value=False),
+                  patch.object(handoff,'game_identity',return_value=(21,22)),
+                  patch.object(handoff,'navigate',side_effect=observe),
+                  patch.object(daily,'owner',return_value=21),patch.object(daily,'Capture'),
+                  patch.object(daily,'Vision',return_value=reader),
+                  patch.object(daily.w,'GetForegroundWindow',return_value=45)):
+                job.run()
+            self.assertTrue(job.verified,job.error)
+            return frames[0]
+        for w,h in ((1500,937),(1920,1200),(2560,1600)):
+            with self.subTest(size=(w,h)):
+                raw=sample(w,h)
+                original=task_frame(Viewport.detect(raw).frame(raw))
+                self.assertEqual(service_screen(gray720(original)),'settling')
+                self.assertTrue(np.array_equal(capture(raw,'daily'),original))
+                candidate=capture(raw,'coffee')
+                self.assertTrue(np.array_equal(candidate[580:],original[580:]))
+                self.assertEqual(service_screen(gray720(candidate)),'claim')
+                self.assertEqual(handoff.exit_step(candidate,reader,'coffee',False),('manual',()))
+                self.assertEqual(handoff.exit_step(candidate,reader,'coffee',True),('skip',(414,659)))
+                dimmed=raw//2
+                self.assertIsNone(handoff.exit_step(capture(dimmed,'coffee'),reader,'coffee',True))
+                missing=sample(w,h,fee=False)
+                self.assertTrue(np.array_equal(capture(missing,'coffee'),
+                                               task_frame(Viewport.detect(missing).frame(missing))))
+
     def test_only_coffee_claim_allows_skipping(self):
         frame=np.zeros((720,1280,3),dtype=np.uint8)
         with patch.object(handoff.dv,'navigation',return_value=''),patch.object(handoff,'active',return_value=False) as fight, \
@@ -737,15 +796,112 @@ class ExitPages(unittest.TestCase):
 
     def test_skip_then_leave_then_hotel(self):
         events=[('skip',(414,659)),('confirm_skip',(745,432)),('cafe',(1230,42)),('leave_cafe',(754,427)),('world',())]
-        with patch.object(handoff,'exit_step',side_effect=events),patch.object(handoff.hotel_entry,'travel') as travel:
+        def click(point,check):
+            self.assertEqual(check(None),point)
+        self.route.coffee_click.side_effect=click
+        reads=[item for item in events[:-1] for _ in range(2)]+events[-1:]
+        with patch.object(handoff,'exit_step',side_effect=reads),patch.object(handoff.hotel_entry,'travel') as travel:
             handoff.navigate(self.route,'coffee',True,'tier')
-        self.assertEqual(self.route.click.call_args_list,[call(*point) for _,point in events[:-1]])
+        self.assertEqual([c.args[0] for c in self.route.coffee_click.call_args_list],
+                         [point for _,point in events[:-1]])
+        self.route.click.assert_not_called()
         travel.assert_called_once_with(self.route)
 
     def test_unrelated_confirmation_is_never_accepted(self):
         with patch.object(handoff,'exit_step',return_value=('confirm_skip',(745,432))):
             with self.assertRaises(RuntimeError):handoff.return_world(self.route,'coffee',True)
         self.route.click.assert_not_called()
+        self.route.coffee_click.assert_not_called()
+
+    def test_coffee_cannot_reuse_skip_permission_after_pause_or_transfer_recovery(self):
+        from tests.test_coffee_takeover import reward
+        image=np.repeat(reward()[:,:,None],3,axis=2)
+        self.route.stable.side_effect=lambda read,*a,**kw:read(image)
+        for skip,resume,paused in ((True,True,False),(True,False,True),('False',False,False)):
+            with self.subTest(skip=skip,resume=resume,paused=paused):
+                self.route.job.paused=paused
+                with self.assertRaisesRegex(RuntimeError,'保留咖啡奖励'):
+                    handoff.navigate(self.route,'coffee',skip,False,resume_transfer=resume)
+        self.route.coffee_click.assert_not_called()
+        self.route.click.assert_not_called()
+
+    def test_coffee_pause_between_skip_and_confirmation_revokes_exit(self):
+        from tests.test_coffee_takeover import reward,dialog
+        self.route.job.paused=False
+        self.route.reader.words.return_value=[('是否放弃奖励',635,324),('确定',745,443)]
+        def observe(read,*a,**kw):
+            if self.route.coffee_click.called:
+                self.route.job.paused=True
+                return read(np.repeat(dialog()[:,:,None],3,axis=2))
+            return read(np.repeat(reward()[:,:,None],3,axis=2))
+        self.route.stable.side_effect=observe
+        with self.assertRaisesRegex(RuntimeError,'保留咖啡奖励'):
+            handoff.return_world(self.route,'coffee',True)
+        self.assertEqual(self.route.coffee_click.call_count,1)
+        self.assertEqual(self.route.coffee_click.call_args.args[0],(414,659))
+
+    def test_exit_checks_the_current_screen_even_when_the_frame_is_fresh(self):
+        import daily
+        from viewport import Viewport
+        from types import SimpleNamespace
+        dialog=[('结束经营',640,276),('是否退出咖啡工坊？',636,352),('返回',526,427),('退出',754,427)]
+        other=[('提示',640,276),('是否返回登录界面？',636,352),('取消',526,427),('确认',754,427)]
+        image=np.full((720,1280,3),32,np.uint8)
+        for background in (True,False):
+            for before,after in ((other,None),(dialog,other),(dialog,dialog)):
+                with self.subTest(background=background,before=before,after=after):
+                    route=object.__new__(daily.Route)
+                    route.h=20
+                    route.shape=Viewport(720,1280)
+                    route.plan=daily.dv.Plan(background=True,cursor_sync=True,mouse_guard=True)
+                    route.epoch=0
+                    route.reader=Mock()
+                    route.reader.words.side_effect=[before,after,after]
+                    route.valid=lambda:True
+                    route.wait=Mock()
+                    route.frame=Mock(return_value=image)
+                    route.last_background=background
+                    pressed=[]
+                    def send(h,move,seen,cfg,*args):
+                        if not cfg['refresh']():return False
+                        pressed.append(seen.point)
+                        return True
+                    win=SimpleNamespace(GetForegroundWindow=lambda:0 if background else route.h)
+                    with patch.object(daily,'w',win),patch.object(daily,'perform',send), \
+                         patch.object(daily,'background_input',send):
+                        route.stamp=daily.clock()
+                        if after==dialog:
+                            route.leave_cafe()
+                            self.assertEqual(pressed,[(1508,854)])
+                        else:
+                            with self.assertRaises(RuntimeError):route.leave_cafe()
+                            self.assertFalse(pressed)
+
+    def test_tall_cafe_exit_matches_a_single_layout_and_clicks_observed_label(self):
+        from viewport import Viewport
+        # Independent observations from centre-anchored markers through the
+        # viewport warp, including the odd number of spare rows at 1500x937.
+        reader=Mock()
+        for w,h,heading,buttons in ((1280,800,300,422),(1500,937,300,422),
+                                    (1920,1200,300,421),(2560,1600,300,422),(1600,1200,314,417)):
+            with self.subTest(size=(w,h)):
+                raw=np.full((h,w,3),30,np.uint8)
+                layout=Viewport.detect(raw)
+                frame=raw[:720,:1280]
+                rows=[('结束经营',640,heading),('是否退出咖啡工坊？',636,352),
+                      ('返回',526,buttons),('退出',751,buttons)]
+                reader.words.return_value=rows
+                self.assertIsNone(handoff.dv.cafe_exit_dialog(reader,frame))
+                result=handoff.exit_step(frame,reader,'coffee',False,layout=layout)
+                self.assertEqual(result,('leave_cafe',(751,buttons)))
+                x,y=layout.point(*(c*2 for c in result[1]))
+                base=round(w*9/16)
+                self.assertAlmostEqual(x,751*w/1280,delta=1)
+                self.assertAlmostEqual(y,427*base/720+(h-base)//2,delta=3)
+                for wrong in (rows[:-1],rows+[('确认',754,427)],rows[:3]+[('支付',751,buttons)],
+                              rows[:3]+[('退出',751,buttons+12)],rows[:2]+[('退出',526,buttons),rows[3]]):
+                    reader.words.return_value=wrong
+                    self.assertIsNone(handoff.dv.cafe_exit_dialog(reader,frame,layout))
 
     def test_manual_skip_never_discards_pending_reward(self):
         from tests.test_coffee_takeover import reward

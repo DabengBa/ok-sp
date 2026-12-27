@@ -128,6 +128,24 @@ def service_screen(g,reader=None):
     return ''
 
 
+def coffee_result_frame(layout,native,hud,g=None):
+    """Read the same centred result card in the task and during queue handoff."""
+    if not layout.tall_hud:return hud
+    if g is None:g=gray720(hud)
+    if visible(g,'complete') and visible(g,'claim'):
+        # Only the chest, shares and silver form a centred card. The fee,
+        # action row and any dimmed confirmation dialog stay in HUD space.
+        candidate=layout.centered_regions(native,hud,((522,284,758,518),))
+        fixed=gray720(candidate)
+        if service_screen(fixed)=='claim' and visible(fixed,'fee',.76,(803,607,885,640)):
+            return candidate
+    elif visible(g,'score_continue',.82) and (visible(g,'complete') or visible(g,'failed',.88)):
+        candidate=layout.centered_regions(native,hud,((594,306,686,349),(420,414,546,456)))
+        if service_screen(gray720(candidate)) in ('score','failed_score'):
+            return candidate
+    return hud
+
+
 def can_skip_exit(g):
     return (service_screen(g)=='claim' and visible(g,'skip_exit',.86)
             and visible(g,'retry',.82,(548,630,742,693)))
@@ -1648,6 +1666,7 @@ class Affairs:
         if entry in ('claim','receipt'):
             return '未确认「跳过并退出」，保留当前奖励，未开局'
         first=self.done+1
+        state=None
         for number in range(first,self.plan.rounds+1):
             self.bridge.deadline = time.monotonic()+720
             self.report(f'第 {number}/{self.plan.rounds} 局 · 不领取奖励')
@@ -1669,7 +1688,13 @@ class Affairs:
                 self.open_service(state,frame)
         result=f'已结束 {self.done} 局，其中营业失败 {self.failures} 局' if self.failures else f'已完成 {self.done} 局'
         if self.spent:return result+f' · 续跑未领取奖励，累计消耗 {self.spent} 点空闲行程'
-        return result+' · 未领取奖励，消耗 0 点空闲行程'
+        message=result+' · 未领取奖励，消耗 0 点空闲行程'
+        ledger=getattr(self,'ledger',None)
+        if ledger is not None and state=='claim' and not self.failures:
+            # The pending exit belongs to this completed session, not a saved
+            # round count or an unpaid screen encountered on restart.
+            ledger.unpaid_coffee=(self.done,message)
+        return message
 
     def run(self):
         if self.plan is None:

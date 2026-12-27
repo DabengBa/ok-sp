@@ -15,7 +15,7 @@ import daily_vision as dv
 import return_navigation
 import daily_roam as roam
 import game_exit
-from viewport import Viewport, client_point, game_frame, task_frame
+from viewport import Viewport, client_point, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, CaptureUnavailable, StaleFrame, binding, game_identity, is_game, locate, read_only, w
 from simple_combat import Setup, verified_this_run, remember_verified
@@ -50,7 +50,7 @@ def coffee_hub(img,reader):
     return ''
 
 
-def start_stage(img,reader,plan):
+def start_stage(img,reader,plan,layout=None):
     """Shared by the login watcher and the fresh two-frame check before acting."""
     state=dv.navigation(img)
     if not state and plan.rewards and plan.coffee:
@@ -63,7 +63,7 @@ def start_stage(img,reader,plan):
         if not state and plan.group=='重案回顾' and (dv.weekly_start(reader,img) or dv.weekly_no_reward(reader,img)):
             return 'party'
     if not state and service_screen(dv.gray(img)) in ('daily','peak'):return 'cafe_menu'
-    if not state and dv.cafe_exit_dialog(reader,img):return 'cafe_exit'
+    if not state and dv.cafe_exit_dialog(reader,img,layout):return 'cafe_exit'
     if state in ('','map') and plan.budget and dv.pin_dialog(reader,img):return 'pin'
     if state=='map':
         # The page is known even if travel isn't authorized. Bounded recovery
@@ -604,6 +604,10 @@ def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=
 
 
 class Route:
+    # A handoff can supply a page-specific read layout. Keep input coordinates
+    # tied to the detected viewport and never store an extra native frame.
+    frame_adapter=None
+
     def __init__(self,job,h):
         self.job=job
         self.book=job.book
@@ -687,7 +691,10 @@ class Route:
                 self.epoch+=1
             self.shape=layout
             self.defense_band=defense_strip(raw,layout)
-            img=task_frame(layout.frame(raw))
+            hud=layout.frame(raw)
+            if self.frame_adapter is not None:
+                hud=self.frame_adapter(layout,raw,hud)
+            img=task_frame(hud)
             if self.valid(allow_background):return img
             self.wait_focus(allow_background)
 
@@ -771,11 +778,11 @@ class Route:
                     return 'pass_receipt',anchor
                 anchor=None
                 if point is not None:return None
-            s=start_stage(img,self.reader,self.plan) if starting else dv.navigation(img)
+            s=start_stage(img,self.reader,self.plan,self.shape) if starting else dv.navigation(img)
             return s if s in names else None
         return wait_observation(self,check,'未识别到预期页面',timeout)
 
-    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False):
+    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False,page_check=None):
         original=vars(self).get('run_identity')
         menu=move=='menu'
         step='menu' if menu else 'input'
@@ -833,6 +840,19 @@ class Route:
             # Recheck the age of the decision after waiting for an idle cursor.
             cfg.update(daily_button=True,stay_click=True,
                        refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<1.1)
+        if page_check is not None:
+            # A modal can replace another at the same position even within a
+            # fresh frame's lifetime. Recheck before dispatch and after waiting
+            # for the cursor. Do not retry an unconfirmed click.
+            shape,epoch=self.shape,self.epoch
+            def same_page():
+                if not self.valid() or self.shape!=shape or self.epoch!=epoch:return False
+                target=page_check(self.frame())
+                return (self.shape==shape and self.epoch==epoch and self.valid()
+                        and clock()-self.stamp<1.1 and target==point)
+            if not same_page():
+                raise RuntimeError('咖啡工坊 · 页面或按钮已变化，已取消点击')
+            cfg['refresh']=same_page
         sender=background_input if bg else perform
         def route_label():
             # Retain only bounded categories. HWND, screen coordinates and
@@ -947,6 +967,16 @@ class Route:
 
     def click(self,x,y,*,nav_check=None):
         self.send('click',(x,y),nav_check=nav_check)
+
+    def coffee_click(self,point,check):
+        self.send('click',point,page_check=check)
+
+    def leave_cafe(self):
+        def verify(img):
+            if not active(img):return dv.cafe_exit_dialog(self.reader,img,self.shape)
+        point=verify(self.frame())
+        if not point:raise RuntimeError('咖啡工坊 · 页面或按钮已变化，已取消点击')
+        self.coffee_click(point,verify)
 
     def home(self):
         def click(point,check):
@@ -1260,7 +1290,7 @@ class Route:
                     self.takeover('city_activity')
                     continue
                 if self.page('world','cafe_exit',timeout=20,starting=True)=='cafe_exit':
-                    self.click(754,427)
+                    self.leave_cafe()
                     self.page('world',timeout=60)
                 continue
             self.note('100 点档已领' if full else '已检查当前可领档位，不等待活跃增长')
@@ -1873,13 +1903,17 @@ class Route:
                 self.click(640,661 if stage=='got' else 555)
             elif stage in ('settings','combat') and self.plan.verify_combat and self.book.left>=self.plan.unit:
                 return stage,False
-            elif stage in ('settings','combat','cafe_menu'):
+            elif stage=='cafe_menu':
+                def verify(img):
+                    if start_stage(img,self.reader,self.plan)=='cafe_menu':return (1230,42)
+                self.coffee_click((1230,42),verify)
+            elif stage in ('settings','combat'):
                 self.click(1230,42)
             elif stage in ('return_ui','city_activity','city_affairs','bag'):
                 self.home()
                 return 'world',False
             elif stage=='cafe_exit':
-                self.click(754,427)
+                self.leave_cafe()
             elif stage=='pin':
                 # It may belong to an earlier target. Cancel only this exact free travel prompt.
                 self.click(526,427)
@@ -2077,10 +2111,12 @@ class Daily(Entry):
 
     def detect(self,img,launcher,reader):
         if not launcher:
-            try:img=game_frame(img)
+            try:
+                layout=Viewport.detect(img)
+                img=layout.frame(img)
             except ValueError:return Cue('idle')
             if not self.plan.launch_only:
-                state=start_stage(task_frame(img),reader,self.plan)
+                state=start_stage(task_frame(img),reader,self.plan,layout)
                 if state=='return_ui':
                     # Login, loading and account prompts have priority over navigation.
                     cue=super().detect(img,launcher,reader)

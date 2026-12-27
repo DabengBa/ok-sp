@@ -162,6 +162,16 @@ class TaskLedger:
         # One live attempt only. Restoring a checkpoint never authorizes
         # discarding a result which may belong to another game.
         self.unpaid_vine_loss=None
+        self.unpaid_coffee=None
+        self.coffee_start=completed_rounds(row) if key=='coffee' else 0
+
+    def can_skip_coffee(self,message):
+        with self.book.lock:
+            return (self.key=='coffee' and self.book.current is self and self.book.journal.active=='coffee'
+                    and not self.book.pending and not self.book.journal.blocked
+                    and self.coffee_start<self.rounds==self.row['options'].get('rounds')
+                    and self.unpaid_coffee==(self.rounds,message)
+                    and not self.row['caps'].get('leisure') and not self.spent('leisure'))
 
     def can_exit_vine_loss(self,message):
         with self.book.lock:

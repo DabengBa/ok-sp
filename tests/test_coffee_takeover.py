@@ -264,6 +264,19 @@ class Takeover(TestCase):
                 self.task.enter()
         self.b.click.assert_not_called()
 
+    def test_skip_prompt_rejects_competing_dialog_fragments_below_the_question(self):
+        from vine import skip_dialog
+        clean=[('是否放弃本次奖励？',640,306),('取消',492,478),('确认',762,478)]
+        self.assertEqual(skip_dialog(clean),('skip',762,478))
+        for risk in ('付款','使用精力','确认交易','更换账号','同意协议','获得道具','重新挑战',
+                     'Purchase','Use Energy','Confirm Order','Exit Game','Sign In'):
+            with self.subTest(risk=risk):
+                mid=len(risk)//2
+                rows=clean+[(risk[:mid],423,420),(risk[mid:],566,420)]
+                self.v.words.return_value=rows
+                self.assertIsNone(skip_dialog(rows))
+                self.assertIsNone(coffee_skip_prompt(dialog(),dialog(),self.v))
+
     def test_changed_skip_or_confirm_page_stops_before_press(self):
         for initial in (dialog(),reward()):
             with self.subTest(dialog=initial.max()<150):

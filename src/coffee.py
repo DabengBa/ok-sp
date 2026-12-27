@@ -11,7 +11,7 @@ from vine_vision import align_rules_panel
 from ui_guard import note_gesture
 from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
-from affairs import Affairs,CafeBot,CoffeeInputBusy,gray720,selection_page,visible,service_screen
+from affairs import Affairs,CafeBot,CoffeeInputBusy,gray720,selection_page,coffee_result_frame
 from vine import (Vine,VinePlan,ResumablePageChange,delayed_click_check,
                   RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE)
 from spcoffee import coffee_bot as core
@@ -107,7 +107,7 @@ class Bridge:
         self.dims=layout
         native=img
         img=layout.frame(img)
-        if self.vine_report is not None and layout.vertical and len(layout.logical)==6:
+        if self.vine_report is not None and layout.tall_hud:
             img=align_rules_panel(native,img)
         # A focus switch still needs the authorizing frame in message-only mode.
         if self.coffee_click or self.cursor_sync or self.vine_report is not None:
@@ -122,7 +122,7 @@ class Bridge:
         # general HUD mapping otherwise samples the 雪顶 label as its marker.
         # Keep the unmodified HUD frame for delayed_click_check and previews.
         self.coffee_panel=False
-        if self.coffee_click and layout.vertical and len(layout.logical)==6:
+        if self.coffee_click and layout.tall_hud:
             g=gray720(img)
             h,w=img.shape[:2]
             if selection_page(g):
@@ -130,29 +130,8 @@ class Bridge:
                 left,bottom=round(w*CARD_LEFT/2560),round(h*CARD_BOTTOM/1440)
                 img=img.copy()
                 img[:bottom,left:]=native[:bottom,left:]
-            elif visible(g,'complete') and visible(g,'claim'):
-                # On tall clients the chest, share counter and silver amount
-                # form one centred card. Keep the bottom fee and buttons in
-                # HUD coordinates. No button is authorized by this crop.
-                offset=layout.physical[2]-layout.logical[2]
-                candidate=img.copy()
-                x,r=round(w*522/1280),round(w*758/1280)
-                y,b=round(284*h/720),round(518*h/720)
-                candidate[y:b,x:r]=native[y+offset:b+offset,x:r]
-                fixed=gray720(candidate)
-                if service_screen(fixed)=='claim' and visible(fixed,'fee',.76,(803,607,885,640)):
-                    img=candidate
-            elif visible(g,'score_continue',.82) and (visible(g,'complete') or visible(g,'failed',.88)):
-                # Score and order count are centre-anchored. Both cross the
-                # bands compressed by Viewport; title and footer do not.
-                offset=layout.physical[2]-layout.logical[2]
-                candidate=img.copy()
-                for x,y,r,b in ((594,306,686,349),(420,414,546,456)):
-                    x,r=round(x*w/1280),round(r*w/1280)
-                    y,b=round(y*h/720),round(b*h/720)
-                    candidate[y:b,x:r]=native[y+offset:b+offset,x:r]
-                if service_screen(gray720(candidate)) in ('score','failed_score'):
-                    img=candidate
+            else:
+                img=coffee_result_frame(layout,native,img,g)
         return img
 
     def grab(self):
