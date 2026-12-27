@@ -4,9 +4,11 @@ from difflib import SequenceMatcher
 from training_batch import TrainingBatch
 from project_paths import ASSETS
 import re
+import unicodedata
 import cv2
 import numpy as np
 import game_text
+import gauntlet_text
 from affairs import visible,visible_point
 from simple_combat import page
 from vision import named_target,interaction_badge,interaction_label
@@ -92,6 +94,10 @@ class Plan:
 
 with np.load(ASSETS / 'daily_hud.npz',allow_pickle=False) as data:
     T={k:data[k] for k in data}
+# Small, quantised text stencils from the English HUD. Page recognition
+# stays cheap on every frame. Names, costs and rank still need separate OCR.
+with np.load(ASSETS / 'daily_en.npz',allow_pickle=False) as data:
+    T.update((k,data[k]) for k in data)
 
 # The scenery behind 功能轮盘 and the folded shortcut icons can be brighter than
 # the lettering. The keycaps themselves stay opaque on both light and dark scenes.
@@ -119,6 +125,7 @@ def locate(g,key,box,q=.73):
     t=T[key]
     h,w=t.shape
     roi=g[y:b,x:r]
+    if roi.shape[0]<h or roi.shape[1]<w:return None
     _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
     if score>=q and roi[v:v+h,u:u+w].std()>=max(4,.43*t.std()):
         return x+u+w//2,y+v+h//2
@@ -154,7 +161,7 @@ def estate_page(g):
     if has(g,'estate_title') and has(g,'estate_tab') and has(g,'home'):
         if g[87:111,44:72].mean()>115:return 'estate_list'
     if _wide_assist_list(g):return 'estate_list'
-    if has(g,'estate_city') and (has(g,'home') or has(g,'estate_bright_home')):
+    if (has(g,'estate_city') or has(g,'en_property',.81)) and (has(g,'home') or has(g,'estate_bright_home')):
         if has(g,'estate_icon') or has(g,'estate_done') or has(g,'estate_done_note'):
             return 'estate_city'
     if has(g,'estate_select') and has(g,'estate_squad') and has(g,'estate_time'):
@@ -337,16 +344,25 @@ def scene(img):
     if (has(g,'map_reward',box=MAP_REWARD_BOX) or
             (has(g,'map_reward',.60,MAP_REWARD_BOX) and
              has(g,'travel',.68,MAP_TRAVEL_BOX))):return 'map'
+    if has(g,'en_map_reward',.81,MAP_REWARD_BOX) and has(g,'en_map_cost',.81):
+        return 'map'
     if has(g,'events'):
         if has(g,'first',.71):return 'first'
         if has(g,'opening',.71):return 'opening'
         return 'events'
-    if has(g,'todo',.70):
-        if has(g,'roam') and has(g,'levels',.68):return 'roam'
-        if has(g,'training',.73) and has(g,'training_side',.63,(171,216,332,350)):return 'training'
+    if has(g,'todo',.70) or has(g,'en_agenda',.83) and has(g,'home'):
+        if (has(g,'roam') or has(g,'en_roaming',.79)) and has(g,'levels',.68):return 'roam'
+        if has(g,'training',.73) and (has(g,'training_side',.63,(171,216,332,350))
+                or has(g,'training_side',.76,(133,182,365,567))):return 'training'
+        if has(g,'en_gauntlets',.80):
+            # The active header appears before its content. Two independent
+            # category names distinguish a populated sidebar from loading.
+            if sum(has(g,k,.77,(186,186,355,574))
+                   for k in ('en_routine','en_method','en_potential','en_overhaul'))>=2:
+                return 'training'
         return 'todo'
     if has(g,'plan') and has(g,'plan_bar'):return 'plan'
-    if has(g,'start',.78):return 'detail'
+    if has(g,'start',.78) or has(g,'en_detail',.81) and has(g,'en_cost',.79):return 'detail'
     return page(g)
 
 def compact(img):
@@ -793,24 +809,46 @@ def energy(v,img,area):
     # Navigation only. Detail and payment keep their independent checks.
     if area=='training':return _training_stamina_diagnostic(v,img)
 
+_OTHER_FEE=re.compile(
+    r'购买|支付|充值|兑换|扣款|负|金币|元|[+±−‐‑‒–—-]|purchase|pay|buy|price|recharge|exchange|'
+    r'usd|cny|rmb|eur|gbp|jpy|krw|hkd|twd|coin|gem')
+
+
+def _fee_conflict(text):
+    """A currency or signed amount cannot stand in for the stamina icon."""
+    text=game_text.token(text)
+    return bool(_OTHER_FEE.search(text)) or any(unicodedata.category(c)=='Sc' for c in text)
+
+
 def detail_cost(v,img):
     anchored=False
+    fees=set()
     # At 3x the stamina icon can swallow the entire amount (告别与焚毁).
-    # Retry the same box at 2x only for missing data, never a conflicting price.
+    # One scale can miss the amount. Two readable amounts must agree.
     for scale in (3,2):
         rows=v.words(img,1030,595,1190,650,.75,scale)
         if not rows:continue
-        if len(rows)>2:return None
+        if len(rows)>2 or _fee_conflict(''.join(s for s,_,_ in rows)):return None
         label,x,y=min(rows,key=lambda row:row[1])
+        if (len(rows)==1 and abs(y-623)<=6 and abs(x-1113)<=19
+                and (m:=re.fullmatch(r'cost:?(30|60)',game_text.token(label)))):
+            fees.add(int(m[1]))
+            continue
         if len(rows)==1 and (m:=re.fullmatch(r'消耗:?[^0-9]?(30|60)',number(label))):
-            return int(m[1])
-        if abs(x-1094)>16 or abs(y-622)>6 or number(label) not in ('消耗','消耗:'):return None
+            fees.add(int(m[1]))
+            continue
+        english=game_text.token(label)=='cost:'
+        if abs(x-1094)>16 or abs(y-622)>6 or not (english or number(label) in ('消耗','消耗:')):return None
         anchored=True
         if len(rows)==2:
             fee,u,t=max(rows,key=lambda row:row[1])
             if abs(u-1143)>12 or abs(t-y)>4:return None
-            if m:=re.fullmatch(r'\D*(30|60)',number(fee)):return int(m[1])
+            if english and number(fee) not in ('30','60'):return None
+            if m:=re.fullmatch(r'[^\w]{0,2}(30|60)',number(fee)):
+                fees.add(int(m[1]))
+                continue
             if re.search(r'[\d\u4e00-\u9fff]',fee):return None
+    if fees:return fees.pop() if len(fees)==1 else None
     if anchored:
         # Insufficient stamina is drawn in red. The icon often merges with
         # the amount in full-line OCR. Keep the verified label as an anchor.
@@ -824,6 +862,7 @@ def detail_cost(v,img):
 def cost(v,img,result=False):
     if not result:return detail_cost(v,img)
     rows=v.words(img,722,604,948,655,.75,3)
+    if _fee_conflict(''.join(s for s,_,_ in rows)):return None
     for text,_,_ in rows:
         m=re.fullmatch(r'消耗:?[^0-9]?(30|60)',number(text))
         if m:return int(m[1])
@@ -862,7 +901,25 @@ def _parse_detail_title(title):
     return None
 
 
+def _english_detail_title(v,img):
+    g=gray(img)
+    if not has(g,'en_cost',.79):return None
+    # Roman numerals are easy to truncate. A unique bright row and the
+    # entire text (including the same numeral) must be present together.
+    for scale in (2,2.5,3.5):
+        rows=sorted((x,y,s) for s,x,y in v.words(img,945,54,1254,109,.78,scale))
+        if not rows or len(rows)>3 or any(abs(y-82)>7 for x,y,s in rows):continue
+        text=''.join(s for x,y,s in rows)
+        for weekly,top in ((True,116),(False,95)):
+            active=[i+1 for i in range(6) if np.mean(g[top+54*i-12:top+54*i+13,64:231]>140)>.78]
+            if len(active)!=1:continue
+            result=gauntlet_text.detail(text,active[0])
+            if result and (result[0] in GROUPS['重案回顾'])==weekly:return result
+
+
 def detail_title(v,img):
+    if isinstance(img,np.ndarray) and has(gray(img),'en_detail',.81):
+        return _english_detail_title(v,img)
     # Thin strokes of 一/二 can disappear during downsampling. Change the
     # sampling grid, but never infer the missing rank from the requested one.
     for box,scale in (((952,56,1192,113),2),((951,57,1210,105),2.5),((939,54,1254,109),4)):
@@ -903,6 +960,14 @@ def detail(v,img,diagnostics=None):
 
 def weekly_remaining(v,img,threshold=.78):
     """Read only the line above the weekly tiers. Zero is a valid result."""
+    if isinstance(img,np.ndarray) and has(gray(img),'en_detail',.81):
+        for scale in (2,3):
+            rows=sorted(v.words(img,12,57,278,96,threshold,scale),key=lambda row:row[1])
+            if not rows or len(rows)>4 or any(abs(y-79)>6 for s,x,y in rows):continue
+            line=game_text.token(''.join(s for s,x,y in rows))
+            match=re.fullmatch(r'weeklyrewardchancesleft:([0-3])/3',line)
+            if match:return int(match[1])
+        return None
     for box,scale in (((12,60,225,97),3),((10,61,219,97),5),((20,57,210,96),2.5)):
         row=sorted((x,y,number(s)) for s,x,y in v.words(img,*box,threshold,scale)
                    if 24<=x<=200 and abs(y-79)<=7)
@@ -971,7 +1036,7 @@ def training_tab(v,img):
     if state=='training':return ()
     if state not in ('roam','todo'):return None
     g=gray(img)
-    if has(g,'training',.73):return None
+    if has(g,'training',.73) or has(g,'en_gauntlets',.80):return None
     # The 52-pixel CN label crop clips "Training". Use the wider crop only
     # for this complete English word, retaining the same tab centre.
     for left,right in ((437,489),(389,529)):
@@ -983,7 +1048,7 @@ def training_tab(v,img):
             continue
         if len(hits)!=1:return None
         s,x,y=hits[0]
-        if left==389 and game_text.token(s)!='training':return None
+        if left==389 and game_text.token(s).replace('’',"'") not in ('training',"detective'sgauntlets"):return None
         if abs(x-458)<=10 and abs(y-160)<=7:return x,y
         return None
 
@@ -1053,12 +1118,54 @@ def training_choice(v,img,group,name,unit):
     return None
 
 
+def strip_titles(rows):
+    """Translate only verified headers for the direction of a list scroll."""
+    return [s for s,x,y in rows if s in ALL_NAMES]+[s for s,x,y in gauntlet_text.card_titles(rows)]
+
+
+def _english_destination(v,img,name,rows):
+    # Small cards have a bottom-right Go. In wide cards it is centred at
+    # the foot. Never borrow a Go on the same line from the next card.
+    g=gray(img)
+    wide=name in GROUPS['行装整顿']+GROUPS['重案回顾']
+    for scale in (None,1.5):
+        if scale:
+            rows=v.words(img,354,188,1119,583,.73,scale)
+            if game_text.risk(rows) or _TRAINING_CONFLICT.search(game_text.warning_text(rows)):return None
+        matches=[(x,y) for s,x,y in gauntlet_text.card_titles(rows) if s==name]
+        if len(matches)>1:return None
+        if not matches:continue
+        x,y=matches[0]
+        def paired(u,t):
+            if wide:return 199<=y<=225 and abs(t-559)<=9 and abs(u-x)<=66
+            return 8<=u-x<=75 and 75<=t-y<=102
+        points=[(u,t) for s,u,t in rows if game_text.token(s)=='go' and paired(u,t)]
+        if len(points)>1:return None
+        if points:return points[0]
+        # Narrow 'Go' can be read as G0. Only the full button glyph on the
+        # bright footer within this card can stand in for missing OCR.
+        if not wide and y+101<=580 and x<1090:
+            pt=locate(g,'en_go',(max(355,x-4),y+73,min(x+90,1118),y+102),.84)
+            if pt and paired(*pt) and np.median(g[pt[1]-6:pt[1]+6,pt[0]-12:pt[0]+12])>165:
+                return pt
+            # During the footer fade the grid can read G0 and the stencil
+            # loses contrast. Re-read only this card and still require Go.
+            if any(game_text.token(s)=='g0' and paired(u,t) for s,u,t in rows):
+                footer=v.words(img,x+21,y+71,min(x+81,1119),y+106,.79,2.5)
+                if len(footer)==1:
+                    s,u,t=footer[0]
+                    if (game_text.token(s)=='go' and paired(u,t)
+                            and np.median(g[t-6:t+6,u-12:u+12])>165):return u,t
+
+
 def destination(v,img,name):
     if scene(img)!='training':return None
     # Cards show the name above and 前往 at their base. Some tabs instead list rows.
     # 日常筹备 / 潜质探索 use a compact grid of cards (3 across).
     grid=v.words(img,354,188,1119,583,.73,2)
     if game_text.risk(grid) or _TRAINING_CONFLICT.search(game_text.warning_text(grid)):return None
+    if isinstance(img,np.ndarray) and has(gray(img),'en_gauntlets',.80):
+        return _english_destination(v,img,name,grid)
     grid=[(game_text.label('training',s),x,y) for s,x,y in grid]
     def card_link(x,y):
         links=[(u,t) for text,u,t in grid if text=='前往' and abs(u-x)<54 and 69<t-y<109]
@@ -1105,9 +1212,11 @@ def bill(v,img):
     available=energy(v,img,'claim')
     if available is None:return None
     rows=v.words(img,446,293,697,442,.73,3)
+    if _fee_conflict(''.join(s for s,_,_ in rows)):return None
     charges={}
     for s,x,y in rows:
-        m=re.fullmatch(r'消耗[^0-9]{0,3}(\d{2,3})获取(2倍)?奖励',number(s))
+        m=re.fullmatch(r'消耗[^\w]{0,3}(\d{2,3})获取(2倍)?奖励',number(s))
+        if not m and '消耗' in s:return None
         if m:
             slot=2 if m[2] else 1
             if abs(y-(320 if slot==1 else 408))>10 or slot in charges:return None
@@ -1170,13 +1279,14 @@ def map_cost(v,img,evidence=None):
 
     anchored=False
     seen=None
+    confirmed=False
     for box,scale in (((973,588,1197,636),3),((993,594,1180,634),2)):
         rows=read(f'{scale}倍',box,scale,.76)
         if not rows:continue
         line=''.join(s for x,y,s in rows)
         # One unknown glyph can be the energy icon. A currency sign, explicit
         # debit or signed amount is conflicting evidence, even on a later crop.
-        if re.search(r'购买|支付|充值|兑换|扣款|负|[¥￥$€£+＋−－-]|purchase|pay|buy|price|recharge|exchange',line,re.I):
+        if _fee_conflict(line):
             return conflict()
         amounts=re.findall(r'\d+',line)
         if amounts:
@@ -1186,22 +1296,36 @@ def map_cost(v,img,evidence=None):
         # Misaligned fragments or icon noise need a new observation. Keep
         # the numeric evidence above, including on a rejected line.
         if max(y for x,y,s in rows)-min(y for x,y,s in rows)>7:continue
+        # Only the full English map label can establish a price. Bare
+        # "Cost", a loose number or a price on a different screen cannot.
+        if re.fullmatch(r'vitalitycost:(?:30|60)',game_text.token(line)):
+            if len(rows)==1 and abs(rows[0][0]-1083)<=20:confirmed=True
+            if (len(rows)==2 and abs(rows[0][0]-1064)<=14
+                    and abs(rows[-1][0]-1134)<=10 and rows[-1][2]==seen):confirmed=True
+        if (game_text.token(line)=='vitalitycost:'
+                and len(rows)==1 and abs(rows[0][0]-1074)<=22):
+            anchored=True
         if re.fullmatch(r'消耗[精体]力:?[^0-9]?(30|60)',line):
             # Joining unrelated boxes across the icon can invent a fee.
             # Confirm split digits in the amount crop, keeping seen as a veto.
             if rows[-1][2].endswith(seen):
-                if len(rows)==1 and abs(rows[0][0]-1083)<=28:return int(seen)
+                if len(rows)==1 and abs(rows[0][0]-1083)<=28:confirmed=True
                 if (len(rows)>1 and abs(rows[0][0]-1055)<=26
-                        and abs(rows[-1][0]-1128)<=14):return int(seen)
+                        and abs(rows[-1][0]-1128)<=14):confirmed=True
             if abs(rows[0][0]-1055)<=24:anchored=True
         if re.fullmatch(r'消耗[精体]力:?[^0-9]?',line) and abs(rows[0][0]-1055)<=24:
             anchored=True
 
+    # Always inspect both line crops for conflicting evidence before accepting.
+    if confirmed:return int(seen)
     # Isolate the text and digits on opposite sides of the blue stamina icon.
     # Neither the plan nor a bare number can stand in for the missing label.
     if not anchored:
         label=read('标签',(997,588,1101,636),4,.82)
-        if not label or not re.fullmatch(r'消耗[精体]力:?', ''.join(s for x,y,s in label)):return None
+        if not label or not re.fullmatch(r'消耗[精体]力:?', ''.join(s for x,y,s in label)):
+            if not isinstance(img,np.ndarray) or not has(gray(img),'en_map_cost',.81):return None
+            label=read('英文标签',(1015,602,1110,631),4,.82)
+            if len(label)!=1 or game_text.token(label[0][2])!='vitalitycost:':return None
         if abs(label[0][0]-1055)>26:return None
     digits=read('金额',(1113,598,1153,631),5,.85)
     if len(digits)==2:
@@ -1226,6 +1350,14 @@ def travel(v,img,plan,evidence=None):
     titles=sorted(v.words(img,922,20,1209,66,.76,3),key=lambda p:p[1])
     if not titles:
         titles=sorted(v.words(img,915,14,1210,72,.76,2),key=lambda p:p[1])
+    english=has(gray(img),'en_map_reward',.81,MAP_REWARD_BOX) if isinstance(img,np.ndarray) else False
+    if english:
+        # The left ornament may appear as '-' on the narrow 3x crop.
+        titles=sorted(v.words(img,915,14,1210,72,.80,2),key=lambda p:p[1])
+        if (1<=len(titles)<=3 and all(abs(y-43)<=7 for s,x,y in titles)
+                and gauntlet_text.title(''.join(s for s,x,y in titles))==plan.name):
+            titles=[(plan.name,titles[0][1],titles[0][2])]
+        else:return wait(f'地图未确认英文副本名「{plan.name}」')
     if not map_line(titles,plan.name):
         actual=''.join(s for s,x,y in titles)[:16] or '未读到'
         return wait(f'地图副本名称未匹配「{plan.name}」，识别为「{actual}」')
@@ -1236,9 +1368,16 @@ def travel(v,img,plan,evidence=None):
         return wait(f'地图费用未匹配每份 {plan.unit} 点，{actual}')
     if evidence is not None:evidence.pop('cost_ocr',None)
     g=gray(img)
-    if has(g,'travel',box=MAP_TRAVEL_BOX):return (1087,658)
+    if not english and has(g,'travel',box=MAP_TRAVEL_BOX):return (1087,658)
     # Keep the one-button map distinct from the pair that leads to a nearby pin.
     buttons=sorted(v.words(img,910,637,1258,685,.80,2.5),key=lambda p:p[1])
+    if english:
+        if (len(buttons)==1 and game_text.token(buttons[0][0])=='fasttravel'
+                and abs(buttons[0][1]-1084)<=16 and abs(buttons[0][2]-659)<=8
+                and has(g,'en_fast_travel',.79,MAP_TRAVEL_BOX)
+                and np.median(g[650:666,1041:1134])>=.74*np.median(T['travel'])):
+            return buttons[0][1:]
+        return wait('未确认 Fast Travel 按钮')
     if map_line(buttons,'快速移动'):
         x=sum(len(s)*u for s,u,y in buttons)/4
         # A readable label can remain behind a dimmed modal.

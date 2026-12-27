@@ -1411,7 +1411,7 @@ class Route:
                 # A scroll decision has one field so it cannot match a click.
                 order=dv.GROUPS[plan.group]
                 titles=self.reader.words(img,354,188,1113,236,.73,3)
-                visible=[order.index(t) for t,_,_ in titles if t in order]
+                visible=[order.index(t) for t in dv.strip_titles(titles) if t in order]
                 wanted=order.index(plan.name)
                 if visible and wanted<min(visible):return ('scroll_up',)
                 if visible and wanted>max(visible):return ('scroll_down',)
@@ -1455,7 +1455,7 @@ class Route:
             self.at_detail=True
             self.note(f'历练 · 已直接打开「{plan.name}」，核对难度和余额')
             return True
-        action='快速移动' if dest==(1087,658) else '前往'
+        action='前往' if dest==(994,659) else '快速移动'
         self.note(f'历练 · 已核对{plan.name}，每份 {plan.unit} 点，点击{action}')
         self.click(*dest,nav_check=lambda img:dv.travel(self.reader,img,plan))
         if dest==(994,659):

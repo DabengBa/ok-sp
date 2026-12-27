@@ -696,7 +696,7 @@ class Budgets(unittest.TestCase):
         button=[('快速移动',1088,660)]
         def read(head=title,fee=30,buttons=button,page='map'):
             v=Mock()
-            v.words.side_effect=[head,[(f'消耗体力：{fee}',1080,614)],buttons]
+            v.words.side_effect=[head,[(f'消耗体力：{fee}',1080,614)],[],buttons]
             evidence={}
             with patch.object(dv,'scene',return_value=page),patch.object(dv,'has',return_value=False):
                 result=dv.travel(v,frame,Plan(budget=120),evidence)
@@ -726,7 +726,7 @@ class Budgets(unittest.TestCase):
         v=Mock()
         v.words.side_effect=[[],[('实战锻炼',998,49)],[],[('消耗精力：',1053,621),('30',1129,621)]]
         self.assertEqual(dv.travel(v,frame,plan),(1087,658))
-        v.words.side_effect=[[(plan.name,998,49)],[('消耗体力：60',1087,621)]]
+        v.words.side_effect=[[(plan.name,998,49)],[('消耗体力：60',1087,621)],[]]
         self.assertIsNone(dv.travel(v,frame,plan))
         frame[:]=frame//3
         self.assertNotEqual(dv.scene(frame),'map')
@@ -788,7 +788,7 @@ class Budgets(unittest.TestCase):
         buttons=[('前往',994,660),('追踪',1169,660)]
         def read(title=titles,cost=amounts,actions=buttons,single=False):
             v=Mock()
-            v.words.side_effect=[title,cost,actions]
+            v.words.side_effect=[title,cost,cost,actions]
             with patch.object(dv,'scene',return_value='map'),patch.object(dv,'gray'),patch.object(dv,'has',return_value=single):
                 return dv.travel(v,None,plan)
         self.assertEqual(read(),(994,659))

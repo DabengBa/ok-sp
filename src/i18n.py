@@ -169,6 +169,13 @@ def translate_event(text: str) -> str:
             return t(hotel) + translate_event(part)
     if text.startswith('速刷 · '):
         return ' · '.join(_short_run_part(part) for part in text.split(' · '))
+    if text.startswith('历练导航未通过核对 · '):
+        fields = text.split(' · ', 2)
+        if len(fields) == 3:
+            header, target, reason = fields
+            title = re.fullmatch(r'地图未确认英文副本名「(.+)」', reason)
+            message = t('地图未确认英文副本名「{name}」', name=t(title[1])) if title else t(reason)
+            return ' · '.join((t(header), t(target), message))
     move = re.fullmatch(r'(.+) · (\d+) 米 · (前进|靠近|向左|向右|后退|左转|右转)', text)
     if move:
         return f'{move[1]} · {move[2]} m · {t(move[3])}'

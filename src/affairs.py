@@ -44,6 +44,7 @@ def visible_point(g,key,threshold=.80,region=None,bank=T,*,dimmed=False):
         region = (max(0,x-5),max(0,y-5),x+w+5,y+h+5)
     x,y,r,b = region
     roi = g[y:b,x:r]
+    if roi.shape[0]<h or roi.shape[1]<w:return None
     _,value,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
     # Correlation alone also matches a disabled or dimmed control behind a modal.
     if value < threshold:

@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 import daily_vision as dv
+import game_text
 
 
 class ReviewRequired(RuntimeError):
@@ -41,7 +42,44 @@ def payment(route,resource,amount):
 
 
 TARGETS={f'累计消耗{dv.ENERGY_TARGET}点精力':('energy',dv.ENERGY_TARGET),'累计消耗10点空闲行程':('leisure',10),
-         '使用任意1个消耗品':('item',1),'领取1次房产证券':('estate',1)}
+         '使用任意1个消耗品':('item',1),'领取1次房产证券':('estate',1),
+         # Only English task copy verified in game is translated. Never guess
+         # labels for leisure, consumables or other projects from UI strings.
+         'Spend a total of 150 Vitality.':('energy',dv.ENERGY_TARGET),
+         'Claim Stocks 1 times.':('estate',1)}
+
+
+def _norm(text):
+    token=game_text.token(text)
+    return token[:-1] if token.endswith('.') else token
+
+
+_TASK_TOKENS={_norm(name):value for name,value in TARGETS.items()}
+
+
+def _target(text):
+    return _TASK_TOKENS.get(_norm(text))
+
+
+def _target_key(text):
+    target=_target(text)
+    return target[0] if target else ''
+
+
+_PROGRESS=re.compile(r'(?:进度|progress)(\d{1,3})/(\d{1,3})')
+
+
+def _progress(text):
+    match=_PROGRESS.fullmatch(_norm(text))
+    return (int(match[1]),int(match[2])) if match else None
+
+
+def _is_progress(text):
+    return _norm(text).startswith(('进度','progress'))
+
+
+def _is_go(text):
+    return _norm(text) in ('前往','go')
 
 
 @dataclass(frozen=True)
@@ -57,7 +95,7 @@ def same_tasks(a,b):
     if a.score!=b.score or a.entries!=b.entries or a.go!=b.go:return False
     if not a.position or len(a.position)!=len(b.position):return False
     def layout(page):
-        return sorted((row,name if name in TARGETS else '') for name,row in page.position)
+        return sorted((row,_target_key(name)) for name,row in page.position)
     return all(left==right and abs(y-v)<=1 for (y,left),(v,right) in zip(layout(a),layout(b)))
 
 
@@ -66,21 +104,22 @@ def parse_rows(score,rows,buttons):
     found={}
     go=()
     for name,_,y in rows:
-        if name not in TARGETS:continue
-        key,total=TARGETS[name]
+        target=_target(name)
+        if target is None:continue
+        key,total=target
         amounts=[]
         for s,_,py in rows:
-            m=re.fullmatch(r'进度(\d{1,3})/(\d{1,3})',s)
-            if m and 39<=py-y<=55 and int(m[2])==total and int(m[1])<=total:
-                amounts.append(int(m[1]))
+            parsed=_progress(s)
+            if parsed and 39<=py-y<=55 and parsed[1]==total and parsed[0]<=total:
+                amounts.append(parsed[0])
         if len(amounts)!=1:continue
         if key in found:return None
         found[key]=amounts[0]
         if key=='item' and not amounts[0]:
             pts=[(1028,round(by/4)*4) for s,x,by in buttons
-                 if s=='前往' and 1008<=x<=1048 and 14<=by-y<=28]
+                 if _is_go(s) and 1008<=x<=1048 and 14<=by-y<=28]
             if len(pts)==1:go=pts[0]
-    position=tuple(sorted((s,round(y/8)) for s,x,y in rows if not s.startswith('进度')))
+    position=tuple(sorted((s,round(y/8)) for s,x,y in rows if not _is_progress(s)))
     return Tasks(score,tuple(sorted(found.items())),go,position)
 
 
@@ -92,10 +131,17 @@ def _activity_score(a,v):
     # A single zero can disappear from a tight crop. Require the entire
     # tier column in the wider read, then take only the separate bottom row.
     column=sorted(v.words(a,105,131,338,612,.90,1.5),key=lambda row:row[2])
-    if len(column)!=7:return -1
+    if len(column) not in (6,7):return -1
     title,x,y=column[0]
-    if title!='城中漫游' or abs(x-262)>15 or abs(y-159)>8:return -1
-    for (s,x,y),tier,centre in zip(column[1:-1],(100,80,60,40,20),(227,285,343,401,458)):
+    if _norm(title) not in ('城中漫游','cityroaming') or abs(x-262)>15 or abs(y-159)>8:return -1
+    tiers=((100,227),(80,285),(60,343),(40,401),(20,458))
+    if len(column)==6:
+        # The highlight crosses the fixed 100 mark. Require the entire
+        # scale and all other markers. Never infer the player's score.
+        if (_norm(title)!='cityroaming' or not isinstance(a,np.ndarray)
+                or not dv.has(dv.gray(a),'levels',.85)):return -1
+        tiers=tiers[1:]
+    for (s,x,y),(tier,centre) in zip(column[1:-1],tiers):
         if s!=str(tier) or abs(x-269)>11 or abs(y-centre)>8:return -1
     s,x,y=column[-1]
     if abs(x-249)>15 or abs(y-543)>9 or not re.fullmatch(r'0|[1-9][0-9]?|100',s):return -1
@@ -110,7 +156,18 @@ def tasks(a,v):
     # An OCR reading lower than a tier already checked off is inconsistent.
     if any(score<t and dv.collected(a,t) for t in (20,40,60,80)):return Tasks(-1,(),(),())
     rows=v.words(a,350,191,628,577,.81,2)
-    buttons=v.words(a,964,193,1090,577,.83,1.8) if any(s=='使用任意1个消耗品' for s,_,_ in rows) else []
+    # The full-column OCR sometimes omits the "1" in "Claim Stocks 1
+    # times." A split title is a cue for a fresh read, never a count.
+    for word,x,y in rows:
+        if _norm(word)!='claim' or not 370<=x<=400 or not 210<=y<=530:continue
+        parts=sorted((u,_norm(s)) for s,u,t in rows if abs(t-y)<=4)
+        if [s for u,s in parts]!=['claim','stocks','times']:continue
+        title=v.words(a,351,y-19,554,y+19,.84,2)
+        if (len(title)==1 and _target_key(title[0][0])=='estate'
+                and abs(title[0][1]-430)<=15 and abs(title[0][2]-y)<=5):
+            rows=[row for row in rows if abs(row[2]-y)>4]+list(title)
+        break
+    buttons=v.words(a,964,193,1090,577,.83,1.8) if any(_target_key(s)=='item' for s,_,_ in rows) else []
     return parse_rows(score,rows,buttons)
 
 
@@ -119,17 +176,24 @@ def finished_task(img,reader):
     if dv.scene(img)!='roam':return None
     g=dv.gray(img)
     # A "前往" button occupies the same position as "领取" before completion.
-    scores=cv2.matchTemplate(g[193:575,990:1066],dv.T['roam_claim'],cv2.TM_CCOEFF_NORMED)
-    hits=np.where(scores.max(axis=1)>=.83)[0]
-    if not len(hits):return ()
-    y=int(hits[0])+193+dv.T['roam_claim'].shape[0]//2
+    for key in ('roam_claim','en_claim'):
+        scores=cv2.matchTemplate(g[193:575,990:1066],dv.T[key],cv2.TM_CCOEFF_NORMED)
+        hits=np.where(scores.max(axis=1)>=.83)[0]
+        if len(hits):
+            y=int(hits[0])+193+dv.T[key].shape[0]//2
+            break
+    else:return ()
     if not 231<=y<=532 or g[y-13:y+14,1004:1052].mean()<140:return None
     if not dv.locate(g,'roam_pts',(815,y-23,872,y+24),.80):return None
+    if key=='en_claim':
+        button=reader.words(img,990,y-22,1067,y+22,.84,2.5)
+        if len(button)!=1 or game_text.token(button[0][0])!='claim':return None
     rows=reader.words(img,354,y-48,697,y+48,.78,2.5)
     names=[s for s,x,v in rows if 12<=y-v<=32 and 362<=x<636]
-    progress=[dv.number(s) for s,x,v in rows if 17<=v-y<=38 and 365<=x<530]
-    if len(names)!=1 or len(progress)!=1:return None
-    if not re.fullmatch(r'进度([1-9]\d{0,2})/\1',progress[0]):return None
+    progress=[_progress(s) for s,x,v in rows if 17<=v-y<=38 and 365<=x<530]
+    if len(names)!=1 or len(progress)!=1 or progress[0] is None:return None
+    done,total=progress[0]
+    if not (1<=done<=999 and done==total):return None
     return names[0],1028,round(y/4)*4
 
 

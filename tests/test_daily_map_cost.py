@@ -9,6 +9,18 @@ from types import SimpleNamespace as NS
 
 
 class MapFeeFragments(TestCase):
+    def test_complete_first_read_does_not_mask_mismatched_price_or_payment(self):
+        for label in ('Vitality Cost: ', '消耗精力：'):
+            for second in ('60','¥30','30/60','USD30','+30','30',''):
+                reader=Mock()
+                reader.words.side_effect=[[(label+'30',1083,614)],
+                                          [(label+second,1083,614)] if second else []]
+                evidence={}
+                accept=second in ('30','')
+                self.assertEqual(dv.map_cost(reader,None,evidence),30 if accept else None)
+                self.assertEqual(bool(evidence.get('conflict')),not accept)
+                self.assertEqual(len(evidence['cost_ocr']),2)
+
     def test_unrelated_number_far_from_label_cannot_complete_the_fee(self):
         for wide in ([('消耗体力：',1054,614),('30',1188,614)],[('消耗体力：30',985,614)]):
             reader=Mock()

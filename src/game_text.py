@@ -12,11 +12,14 @@ def token(text):
 
 
 _MENU = {'agenda':'待办事项', 'to-dolist':'待办事项', 'todolist':'待办事项',
-         'detectivepass':'侦探行令', 'stageplan':'阶段计划',
-         'cityestate':'地产', 'cityestates':'地产', 'estate':'地产', 'inventory':'背包'}
-_TRAINING = {'training':'历练', 'dailyprep':'日常筹备', 'potentialexploration':'潜质探索',
-             'gearupkeep':'行装整顿', 'techniquemastery':'手法积累', 'majorcasereview':'重案回顾',
-             'goto':'前往'}
+         'detectivepass':'侦探行令', "truthfinder'swarrant":'侦探行令',
+         'stageplan':'阶段计划', 'phaseplan':'阶段计划', 'cityevents':'城中大事',
+         'cityestate':'地产', 'cityestates':'地产', 'estate':'地产', 'property':'地产', 'inventory':'背包'}
+_TRAINING = {'training':'历练', "detective'sgauntlets":'历练',
+             'dailyprep':'日常筹备', 'dailyroutine':'日常筹备', 'potentialexploration':'潜质探索',
+             'gearupkeep':'行装整顿', 'implementoverhaul':'行装整顿', 'methodmastery':'手法积累',
+             'techniquemastery':'手法积累', 'majorcasereview':'重案回顾', 'casereview':'重案回顾',
+             'goto':'前往', 'go':'前往'}
 _ESTATE = {'assist':'协助', 'assistagain':'再次协助', 'dispatchagain':'再次派遣',
            'claim':'领取', 'collect':'收取', 'claimall':'一键领取', 'collectall':'一键收取',
            'claimrewards':'领取奖励', 'recall':'召回'}
@@ -41,7 +44,7 @@ _RISK = re.compile(_SPEND + r'|select|choose|cancel|refresh|speedup|privacy|agre
 
 
 def label(scope, text):
-    return _LABELS[scope].get(token(text), text)
+    return _LABELS[scope].get(token(text).replace('’',"'"), text)
 
 
 def lines(rows):
@@ -74,7 +77,8 @@ _AUTH = re.compile(r'account|login|signin|signup|register|password|passcode|pass
                    r'verification|verify(?:your|email|identity|phone|now|code)|security(?:code|check)|'
                    r'onetimecode|smscode|authcode|authentication|authenticator|captcha|qrcode|'
                    r'enter(?:a|the)?code|sendcode|resendcode|continuewith|'
-                   r'(?:choose|select|switch|change|create)(?:a|your|the)?character|enter(?:your)?name|'
+                   r'(?:choose|select|switch|change|create)(?:a|your|the)?character|'
+                   r'enter(?:a|your|the)?name|charactername|nameyourcharacter|'
                    rf'登入|驗證碼|註冊|創建角色|{_CHANGE}(?:角色|[账帐帳][号號])')
 
 
@@ -152,6 +156,13 @@ class MenuReader:
     def words(self, *args):
         rows = self.reader.words(*args)
         self.blocked = risk(rows)
+        # English wraps this one label inside a single tile. Never join
+        # unrelated rows, such as a Warrant title and a nearby Store action.
+        if len(rows)==2 and not self.blocked:
+            (a,x,y),(b,u,v)=sorted(rows,key=lambda row:row[2])
+            if (token(a).replace('’',"'")=="truthfinder's" and token(b)=='warrant'
+                    and abs(x-977)<=16 and abs(x-u)<=19 and abs(y-315)<=6 and 7<=v-y<=16):
+                return [('侦探行令',x,(y+v)//2)]
         return [(label('menu', s), x, y) for s, x, y in rows]
 
 
