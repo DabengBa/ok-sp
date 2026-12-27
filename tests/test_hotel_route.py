@@ -612,6 +612,30 @@ class HotelRecovery(unittest.TestCase):
             self.assertLess(abs(x-860-w//2),3)
             self.assertGreater(y,370)
 
+    def test_warm_gold_lit_normal_door_accepts_caption_without_falling_back_to_ocr(self):
+        from hotel_route import doorway
+        g=draw()
+        t=cv2.resize(T['normal'],(30,30))
+        h,w=t.shape
+        # Blend non-uniform horizontal background so TM_CCOEFF_NORMED stays in [0.65, 0.73).
+        grad=np.linspace(-95,95,w,dtype=np.float32)[None,:]
+        patch_g=np.clip(t.astype(np.float32)*0.72+55+grad,0,255).astype(np.uint8)
+        g[56:56+h,533:533+w]=patch_g
+        g[56+h:66+h,533:533+w]=220
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        img[56:56+h,533:533+w,0]=156
+        img[56:56+h,533:533+w,2]=191
+        reader=Mock()
+        reader.words.side_effect=AssertionError('OCR fallback should not run')
+        with patch('hotel_route.battle_caption',return_value='normal'):
+            self.assertEqual(doorway(img,g,reader)[0],'normal')
+        # Dim amber glow (low blue channel) must still be rejected.
+        img[56:56+h,533:533+w,0]=80
+        reader.words.side_effect=None
+        reader.words.return_value=[]
+        with patch('hotel_route.battle_caption',return_value='normal'):
+            self.assertIsNone(doorway(img,g,reader))
+
     def test_occluded_threshold_requires_caption_and_two_bands(self):
         from hotel_route import threshold_center
         img=np.zeros((720,1280,3),np.uint8)

@@ -567,7 +567,9 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
             if kind not in ('normal','hard') or q<.60:continue
             text=g[v+size:v+size+24,u:u+size+30]
             if (cv2.minMaxLoc(cv2.matchTemplate(text,T['battle_text'],cv2.TM_CCOEFF_NORMED))[1]<.72
-                    and not (b>=r and battle_caption(g,x,y,size)=='normal')):continue
+                    and not (b>=r and battle_caption(g,x,y,size)=='normal')
+                    and not (kind=='normal' and q>=.65 and b>=120 and r>=120
+                             and battle_caption(g,x,y,size)=='normal')):continue
         if kind=='final' and (q<.80 or not 4<r-b<40):continue
         # Across the ballroom the crown is only 14–19 pixels wide. Lamps
         # can resemble it, so also require 战斗 below the distant crest.
