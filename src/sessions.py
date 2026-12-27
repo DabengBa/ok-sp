@@ -144,7 +144,9 @@ class Sessions:
         name=self.names.currentData()
         identity=self.windows.currentData()
         p=self.p
+        suite=getattr(p,'suite',None)
         if (p.updates.busy() or p.updates.job or p.updates.stage or p.worker.probe
+                or getattr(p,'_game_boot',None) or (suite and (suite.running or suite.busy()))
                 or getattr(p.updates,'check_job',None) or getattr(p,'pending_command',False)):
             self._set_status('任务、检查或更新正在进行，请等结束后再切换')
             return

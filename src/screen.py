@@ -323,7 +323,9 @@ def game_window_issue(pids=None):
             h,pid,_=_binding
             if pid not in pids or not w.IsWindow(h) or win32process.GetWindowThreadProcessId(h)[1]!=pid:
                 return '绑定窗口已关闭，请重新绑定'
-            return _session_issue(pid) or _window_issue(h) or '绑定的进程已变化，请重新绑定'
+            issue=_session_issue(pid) or _window_issue(h)
+            if issue:return issue
+            return '' if game_identity(h)==_binding else '绑定的进程已变化，请重新绑定'
         if not pids:return '未发现游戏进程'
         handles=[]
         w.EnumWindows(lambda h,_:handles.append(h),None)

@@ -138,7 +138,13 @@ def ensure_game(panel,ready,failed):
     panel._child_game=_GameEntry(panel,ready,failed)
     key=getattr(panel,'_prepared_task','')
     if key and hasattr(panel,'auto_start_game'):
-        setting=panel.daily_launch if key=='daily' else panel.auto_start_game
+        first=key
+        if key in ('queue','resume'):
+            journal=panel.suite.j
+            # A resume can start half-way through the original saved order.
+            order=journal.pending if key=='resume' and journal.pending else journal.order
+            first=next(iter(order),'')
+        setting=panel.daily_launch if first=='daily' else panel.auto_start_game
         panel._child_game.plan.launch=setting.isChecked() and key!='advice'
     try:panel._child_game.start(panel.launcher_path,None)
     except Exception:

@@ -89,6 +89,7 @@ class ClientWindows(unittest.TestCase):
         self.assertIn('多个',screen.game_window_issue({11,12}))
         screen.bind_game((2,12,100))
         self.assertEqual(screen.locate(),2)
+        self.assertEqual(screen.game_window_issue({11,12}),'')
         self.proc.create_time.return_value=101
         self.assertEqual(screen.locate(),0)
         self.assertIn('重新绑定',screen.game_window_issue({11,12}))

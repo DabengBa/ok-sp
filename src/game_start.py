@@ -23,7 +23,9 @@ def install(panel):
 def check_window(panel,h):
     guard=panel.window_guard
     if not (guard and guard.enabled and h and _owns_window(panel)):return
-    if guard.requested and not (panel.suite.running or panel._game_boot):
+    # A one-shot child owns the CLI size from request parsing, before the
+    # launcher and queue are running. Its process exits with that request.
+    if guard.requested and not (panel.executor or panel.suite.running or panel._game_boot):
         guard.requested=''
     try:
         if not screen.w.IsIconic(h):

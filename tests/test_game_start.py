@@ -118,6 +118,62 @@ class Launch(TestCase):
         self.assertEqual(p.window_guard.requested,'')
         self.assertIsNone(p._game_boot)
 
+    def test_child_launch_follows_first_pending_task_and_never_starts_advice(self):
+        p=self.p
+        p.executor=True
+        p.daily_launch=Mock()
+        p.suite.j.order=['daily','coffee']
+        for mode,pending,daily,auto,want in (
+                ('queue',[],False,True,False),('queue',[],True,False,True),
+                ('resume',['coffee'],False,True,True),('resume',['daily'],False,True,False),
+                ('advice',[],True,True,False)):
+            with self.subTest(mode=mode,pending=pending,daily=daily):
+                p._child_game=None
+                p._prepared_task=mode
+                p.suite.j.pending=pending
+                p.daily_launch.isChecked.return_value=daily
+                p.auto_start_game.isChecked.return_value=auto
+                child_game.ensure_game(p,Mock(),Mock())
+                self.assertIs(p._child_game.plan.launch,want)
+
+    def test_manager_size_owned_during_child_prepare_only(self):
+        p=self.p
+        p.executor=True
+        p.window_guard.requested='1600x900'
+        with patch.object(screen,'w') as windows:
+            windows.IsIconic.return_value=False
+            windows.GetClientRect.return_value=(0,0,1600,1000)
+            game_start.check_window(p,100)
+            p.window_guard.assert_not_called()
+            p._prepared_task='coffee'
+            game_start.check_window(p,100)
+            p.window_guard.assert_called_once_with(100,1600,1000)
+            self.assertEqual(p.window_guard.requested,'1600x900')
+            p.executor=False
+            game_start.check_window(p,100)
+            self.assertEqual(p.window_guard.requested,'')
+
+    def test_busy_task_or_pending_game_blocks_session_switch(self):
+        from sessions import Sessions
+        tab=Mock()
+        tab.p=p=self.p
+        tab.recheck.isActive.return_value=False
+        tab.names.currentData.return_value='other'
+        tab.windows.currentData.return_value=(100,20,4.1)
+        p.updates=SimpleNamespace(busy=lambda:False,job=None,stage=None)
+        p.worker.probe=False
+        p.close=Mock(return_value=True)
+        p.session='default'
+        with patch.object(screen,'game_identity',return_value=self.identity):
+            for p._game_boot,p.suite.running,p.suite.busy.return_value in (
+                    (object(),False,False),(None,True,False),(None,False,True)):
+                Sessions.switch(tab)
+                p.close.assert_not_called()
+            p.suite.busy.return_value=False
+            Sessions.switch(tab)
+            p.close.assert_called_once_with()
+            self.assertEqual(p.next_session,('other',self.identity))
+
     def test_existing_process_on_another_desktop_blocks_second_launcher(self):
         self.assertTrue(game_start.defer(self.p,self.callback))
         with patch.object(child_game.win_api,'current_session_id',return_value=4), \

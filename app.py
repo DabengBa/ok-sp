@@ -715,8 +715,8 @@ class Panel(Shell):
             self.hotel_locked=[]
             text='希尔伯特旅馆已停止 · 点击运行任务可再次接手'
         else:
-            if game_start.defer(self,self.toggle_hotel):return
             self.worker.cancel_setup()
+            if game_start.defer(self,self.toggle_hotel):return
             self.worker.ledger=self.suite.ledger if self.suite.launching else None
             self._hotel_mode=self.combat_mode.currentData()
             with QSignalBlocker(self.combat_mode):self.combat_mode.setCurrentIndex(0)
@@ -755,7 +755,9 @@ class Panel(Shell):
         if self.brewing:
             self.coffee.stop.set()
             return
-        if not self.running and game_start.defer(self,self.toggle):return
+        if not self.running:
+            if self.worker.preparing:self.worker.cancel_setup()
+            if game_start.defer(self,self.toggle):return
         self.running=not self.running
         self.sync()
         self.set_status("已启动 · 等待游戏画面" if self.running else "已暂停  ·  不发送按键")
@@ -983,8 +985,8 @@ class Panel(Shell):
             self.coffee.stop.set()
             return
         if self.running:self.toggle()
-        if not (vine and vine.advice) and game_start.defer(self,lambda:self.toggle_coffee(vine=vine)):return
         self.worker.cancel_setup()
+        if not (vine and vine.advice) and game_start.defer(self,lambda:self.toggle_coffee(vine=vine)):return
         self.brewing=True
         self.vine_active=bool(vine)
         self.delay.setEnabled(False)
