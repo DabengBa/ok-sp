@@ -1226,6 +1226,8 @@ class HotelRecovery(unittest.TestCase):
             self.assertEqual((s.action,r.pending),('walk','supply'))
             r.record(s.action,1.9)
             door.return_value=None
+            # Walking changed the environment before the sign went offscreen.
+            g[230:430,32:352]=85
             self.assertFalse(r.observe(self.img,g,'doors',3.).action)
             self.assertTrue(r.finishing_crossing(3.))
             s=r.observe(self.img,g,'doors',3.8)
@@ -1237,6 +1239,22 @@ class HotelRecovery(unittest.TestCase):
             r.record(s.action,6.4)
             self.assertTrue(r.finishing_crossing(6.8))
             self.assertFalse(r.finishing_crossing(7.6))
+
+    def test_still_foreground_shop_does_not_extend_or_commit_to_crossing(self):
+        r=self.hotel.route
+        g=draw('floor3')
+        with patch('hotel_route.floor_number',return_value=(3,12)), \
+             patch('hotel_route.doorway',return_value=('supply',558,104)) as door, \
+             patch('hotel_route.supply_opening',return_value=519):
+            for t in (1.,1.4):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual((s.action,r.pending),('walk','supply'))
+            r.record(s.action,1.9)
+            door.return_value=None
+            for t in (3.,3.8):
+                r.observe(self.img,g,'doors',t)
+                self.assertTrue(r.walk_still)
+                self.assertFalse(r.finishing_crossing(t))
+                self.assertNotEqual(r.pending,'leaf_walk')
 
     def test_foreground_lamps_do_not_choose_a_door_or_authorize_a_strafe(self):
         with patch('hotel_route.floor_number',return_value=(3,12)), \
@@ -1277,6 +1295,23 @@ class HotelRecovery(unittest.TestCase):
         check(17,230,False)
         r.door_id=1
         check(19,250,False)
+
+    def test_interrupt_discards_slow_walk_reference_but_preserves_room_budget(self):
+        r=self.hotel.route
+        r.floor,r.total,r.door_id=3,12,1
+        r.confirmed_room=(3,12)
+        r.steps=34
+        key=('supply',1)
+        r.progress_door=r.walked_door=key
+        r.best_y[key]=200
+        r.reached_sill=r.door_progress=r.observed_marker=True
+        r.interrupt()
+        self.assertEqual((r.confirmed_room,r.steps),((3,12),34))
+        self.assertFalse(r.reached_sill or r.door_progress or r.observed_marker)
+        self.assertEqual((r.walked_door,r.progress_door,r.best_y),(None,None,{}))
+        r.now,r.walk_at,r.walked_door=13.,12.,key
+        for _ in range(2):r.propose('supply','走向补给商店门',(610,194),'walk')
+        self.assertFalse(r.door_progress)
 
     def test_shop_close_offset_blends_forward_and_strafe_after_two_frames(self):
         r=self.hotel.route

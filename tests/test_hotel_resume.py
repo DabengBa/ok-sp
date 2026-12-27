@@ -123,8 +123,27 @@ class RecoveryTests(unittest.TestCase):
             return self.options
         self.v.words.side_effect=read
         ctx=('辉煌岁月层级',3)
+        self.img[218:228,[167,172,176]]=210
         self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
         self.assertIsNone(pause_choice(self.v,self.img,2,self.context))
+
+    def test_extra_ocr_stroke_cannot_authorize_wrong_room_or_pause_rank(self):
+        from hotel_resume import room_context
+        ctx=('辉煌岁月层级',3)
+        self.pause[-1]=(ctx[0]+'难度III',109,222)
+        self.img[166:176,[160,165]]=220
+        self.img[218:228,[167,172]]=220
+        rows={18:self.pause,24:self.pause[-1:],27:self.pause[-1:],22:self.options}
+        self.v.words.side_effect=lambda img,x,*args:rows[x]
+        self.assertIsNone(room_context(self.v,self.img))
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx,require_rank=True))
+        rows[27]=[(ctx[0]+'难度',109,222)]
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+        self.img[166:176,169]=self.img[218:228,176]=220
+        self.assertEqual(room_context(self.v,self.img),ctx)
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx,require_rank=True))
 
     def test_1440p_extra_strokes_need_matching_header_and_registered_room(self):
         ctx=('辉煌岁月层级',3)

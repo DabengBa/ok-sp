@@ -1252,9 +1252,18 @@ class Route:
         self.pending=None
         self.waiting=''
         self.cross_until=0.
-        self.walk_at=self.approach_x=None
+        # Reacquire the marker in this view, retaining room and retry limits.
+        self.clear_approach_evidence()
         self.recover_at=0.
         self.back_steps=0
+
+    def clear_approach_evidence(self):
+        self.observed_marker=False
+        self.best_y={}
+        self.progress_door=self.walked_door=None
+        self.walk_at=self.approach_x=None
+        self.walk_still=False
+        self.reached_sill=self.door_progress=False
 
     def reset_door(self):
         self.clear_stall()
@@ -1275,14 +1284,7 @@ class Route:
         self.grapple_settle=0.
         self.grapple_shifts=0
         self.grapple_side=''
-        self.observed_marker=False
-        self.best_y={}
-        self.progress_door=self.walked_door=None
-        self.walk_at=None
-        self.walk_still=False
-        self.approach_x=None
-        self.reached_sill=False
-        self.door_progress=False
+        self.clear_approach_evidence()
         self.corrections=[]
         self.realignments=0
         self.search_view=None
@@ -1682,7 +1684,7 @@ class Route:
 
     def finishing_crossing(self,now):
         """Only a recent near-door walk can still be awaiting its crossing or transition."""
-        if not (self.approaching and self.near_door and self.recent_approach(now)):
+        if self.walk_still or not (self.approaching and self.near_door and self.recent_approach(now)):
             return False
         if self.focus_kind=='supply':
             return bool(self.confirmed_room==(self.floor,self.total) and self.floor in (3,9)
@@ -1881,7 +1883,7 @@ class Route:
         # approach in the current room. Lamps alone must not select a door.
         close_shop=(self.focus_kind=='supply' and self.approaching and self.near_door
                     and self.confirmed_room==(floor,self.total) and self.approach_x is not None
-                    and self.recent_approach(now))
+                    and not self.walk_still and self.recent_approach(now))
         if ((self.background or close_shop) and floor in (3,9) and not self.vendor and not self.inside_shop
                 and self.focus_kind in ('','supply') and now>=self.recover_at and self.leaf_steps<3):
             centre=supply_opening(img)

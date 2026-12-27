@@ -32,6 +32,11 @@ def three_stems(img,x,y):
 
 
 def room_context(v,img):
+    return _read_room(v,img)[0]
+
+
+def _read_room(v,img):
+    """Return (verified context, conflicting evidence) for this frame."""
     # The 2x room label often drops one stroke of III at 1440p.
     rows=names(v,img,(24,156,262,184),2.5)
     # On a dark door the last I can disappear in every OCR pass. Require
@@ -39,15 +44,20 @@ def room_context(v,img):
     # cached preference. A diagonal V must not count as another stem.
     found=[(tier,i) for tier in TIERS for i in range(1,len(ROMAN))
            if tier+'难度'+ROMAN[i] in rows]
-    if len(found)>1:return
+    if len(found)>1:return None,True
+    if found and found[0][1]==3:
+        # An extra OCR stroke on II must not supply a false resume context.
+        tier=found[0][0]
+        if not three_stems(img,158+15*(len(tier)-6),166):return None,True
+        return found[0],False
     # 川 and quotes are OCR artefacts, not rank aliases. Require the full
     # tier and the actual three strokes, with no contradictory rank.
     possible=[tier for tier in TIERS
               if any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','"','"I','川',''))]
     if len(possible)==1 and (not found or found[0] in ((possible[0],1),(possible[0],2))):
         tier=possible[0]
-        if three_stems(img,158+15*(len(tier)-6),166):return tier,3
-    return found[0] if len(found)==1 else None
+        if three_stems(img,158+15*(len(tier)-6),166):return (tier,3),False
+    return (found[0] if found else None),False
 
 
 def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False):
@@ -107,8 +117,7 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
             if tier+'难度"I' in header:
                 header=names(v,img,(18,25,337,250),1.5)
             if (extra_strokes!={tier} or missing-{tier} or rank!=3
-                    or tier+'难度III' not in header
-                    or not three_stems(img,165+16*(len(tier)-6),218)):
+                    or tier+'难度III' not in header):
                 detail_log.snapshot('暂停页.难度回退不符',expected=expected,
                                     missing=sorted(missing),extra=sorted(extra_strokes),
                                     header=header[:8])
@@ -117,6 +126,12 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
             detail_log.snapshot('暂停页.缺失层级不符',expected=expected,missing=sorted(missing))
             return
         contexts=[expected]
+    # Use the same pixel check for explicit III, corrected I/II, and the
+    # missing-numeral fallback. The expected rank alone cannot prove III.
+    tier,rank=contexts[0]
+    if rank==3 and not three_stems(img,165+16*(len(tier)-6),218):
+        detail_log.snapshot('暂停页.难度III笔画不符',expected=expected)
+        return
     for scale in (2,2.5):
         rows=v.words(img,22,500,306,686,.84,scale)
         hits=[(x,y) for t,x,y in rows if t=='保留进度' and 90<x<180 and abs(y-597)<12]
@@ -500,11 +515,13 @@ class DoorRecovery:
             reset=self.phase=='unstuck'
             if ((stage=='doors' if reset else stage in ('doors','approach','start','event'))
                     and floor_number(g,img,v,with_total=bool(self.total_rooms))==expected):
-                current=room_context(v,img)
+                current,conflict=_read_room(v,img)
                 if reset and (not current or current!=self.context):
                     self.last=None
                     return Seen(PREFIX+'脱离卡死后核对原层级和难度')
-                if current and self.context and current!=self.context:
+                # Keep the floor fallback for absent text, never for a
+                # readable rank contradicted by the glyphs on the screen.
+                if conflict or (current and self.context and current!=self.context):
                     self.last=None
                     return Seen(PREFIX+'续订后层级或难度不符，等待重新核对')
                 stable=not (reset or self.total_rooms) or self.reset_settled(g,now)
