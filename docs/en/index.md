@@ -38,7 +38,9 @@ The launcher's **Auto Start** opens the assistant. Recent HTTP and portable pack
 
 ## Scheduled tasks and rewards
 
-Open **Scheduled Tasks**, add tasks in the desired order and select **Save Plan**, then **Run Saved Queue**. To launch the game automatically, put **Daily Tasks** first and enable **Launch & Enter Game**. **Allow spending per task settings** is off by default.
+Open **Scheduled Tasks**, add tasks in the desired order and select **Save Plan**, then **Run Saved Queue**. The queue disables spending by default.
+
+In the new version, the first task determines whether to launch the game. If **Daily Tasks** comes first, enable **Launch & Enter Game** in that task. If you start with Coffee, Crimson Vine or Hilbert Hotel, use **Settings → Game Launcher → Launch the game when a task starts**. Confirm the official launcher path first.
 
 Disabling the schedule keeps unfinished tasks in the queue. If OK-Manager reports an unfinished run, open the same installation of OK-SP and scroll down to **Scheduled Tasks → Run & Recovery**. Check pending charges in **Resources & Ledger** before you resume or skip a task. The development build adds a shortcut at the top of the page.
 

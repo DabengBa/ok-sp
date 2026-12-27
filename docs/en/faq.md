@@ -33,6 +33,16 @@ Extract the entire portable ZIP. In [OK-Manager](https://github.com/ok-oldking/o
 - Crimson Vine can spend Secret Clues even with a zero reward budget. Add `--no-shop` to a Crimson Vine or queue command to skip purchases and refreshes. This restriction survives restarts and manual recovery. Older queues without a saved shop setting also skip purchases and refreshes on resume. New runs and account rotations are unaffected.
 - Manager may report `-1` after a cancellation or launch failure. Check the logs before retrying. Automatic recovery requires the same single task recorded by v0.2.28 or later, a zero budget on both attempts and a complete ledger with no authorized spending, deductions or pending charges. Keep the queue record for review.
 
+## Why does OK-Manager report an unfinished queue when scheduling is disabled?
+
+**Disabled** turns off timed starts. OK-Manager can still request a task, and OK-SP keeps unfinished work. If you see exit code `1`, check the last log lines for an unfinished queue. The code alone does not identify the cause.
+
+1. Open the same installation from OK-Manager and scroll down in **Scheduled Tasks**. Newer builds also provide a shortcut at the top of the page.
+2. If **Resources & Ledger** shows a pending charge, review it as described below.
+3. Under **Run & Recovery**, select **Resume Queue** to continue without spending. Use **Skip Current After Review** to drop the current task and keep the others. Choose **Clear Pending** only to discard the entire remaining run.
+
+Progress saved in v0.2.27 needs a one-time manual review. A zero budget in the log means this request skips Training. Finish reviewing the queue before enabling the saved energy budget as described above.
+
 ## How do I review a charge after an interruption?
 
 Open **Scheduled Tasks → Resources & Ledger**. Compare the in-game balance, inventory and rewards before choosing **Confirm Deducted** or **Confirm Not Deducted**. Both only update the local ledger. Return to the overworld and use **Run & Recovery** to resume without spending or skip the reviewed task.
