@@ -681,7 +681,7 @@ class Route:
             return s if s in names else None
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
-    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False):
+    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False,allow_recheck_miss=False):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
         bg=w.GetForegroundWindow()!=self.h
         if bg and not self.plan.background:
@@ -756,17 +756,20 @@ class Route:
                 self.note(f'历练 · {action}未发出，重新核对当前页面')
                 self.wait(.2)
         elif clock()-self.stamp>fresh_limit or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
+            if allow_recheck_miss and hotel_button is not None and self.valid():
+                return False
             if move in ('turn_left','turn_right','walk','near','left','right','back'):
                 raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
             raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
+        return True
 
     def click(self,x,y,*,nav_check=None):
         self.send('click',(x,y),nav_check=nav_check)
 
     def home(self):
         def click(point,check):
-            self.send('click',point,hotel_button=lambda img:point if check(img) else None)
+            return self.send('click',point,hotel_button=lambda img:point if check(img) else None,allow_recheck_miss=True)
         state=return_navigation.recover(self.frame,click,lambda:self.send('menu'),self.wait,self.note,reader=self.reader)
         if state=='menu':
             self.send('menu')

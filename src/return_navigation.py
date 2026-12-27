@@ -123,7 +123,10 @@ def recover(grab, click, escape, pause, report, *, reader=None):
             def recheck(img=None, *, expected=target, source=view, attempts=tuple(history)):
                 current, fresh = read(attempts, img)
                 return current == expected and _same_view(source,fresh)
-            click(point, recheck)
+            if click(point, recheck) is False:
+                last = None
+                pause(.2)
+                continue
         history.append((kind,view))
         last = None
         pause(.85)

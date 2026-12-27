@@ -85,6 +85,14 @@ class ReturnNavigation(unittest.TestCase):
         self.assertTrue(check(one))
         self.assertFalse(check(two))
 
+    def test_transient_recheck_miss_retries_without_advancing_history(self):
+        one=screen('home')
+        results=[False,True]
+        click=Mock(side_effect=lambda point,check:results.pop(0))
+        grab=Mock(side_effect=[one,one,one,one,world(),world()])
+        self.assertEqual(nav.recover(grab,click,Mock(),Mock(),Mock()),'world')
+        self.assertEqual(click.call_count,2)
+
     def test_timeout_does_not_loop_or_press_escape_blindly(self):
         for frame,count in ((screen('close'),1),(screen(),0)):
             click,esc = Mock(),Mock()
