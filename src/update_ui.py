@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 import pyappify
 import i18n
 import update_sources
+import update_proxy
 from packaging.version import Version, InvalidVersion
 
 RELEASES = "https://github.com/Els00Qan/ok-sp/releases"
@@ -88,6 +89,12 @@ def notes_text(entry):
     text=re.sub(r'(?m)^\s*---+\s*$','',text)
     text=text.replace('**','').replace('__','').replace('`','')
     text=re.sub(r'\n{3,}','\n\n',text).strip()
+    if lang!=i18n.DEFAULT_LANGUAGE:
+        # A PyAppify manifest can contain a single Chinese update_note
+        # even for releases shipped with translated changelog bullets.
+        # Preserve bullet prefixes, foreign notes and unknown text verbatim.
+        text=re.sub(r'(?m)^([ \t]*(?:[-*•][ \t]+)?)(\S[^\r\n]*?)([ \t]*)(?=\r?$)',
+                    lambda m:m[1]+i18n.t(m[2])+m[3],text)
     if len(text)>NOTES_LIMIT:
         cut=text.rfind('\n',0,NOTES_LIMIT)
         if cut<NOTES_LIMIT//2:cut=NOTES_LIMIT
@@ -134,6 +141,23 @@ class PackageSettings(QDialog):
             self.source.setCurrentIndex(max(0,self.source.findData(info["selected"])))
         self.initial = self.source.currentData()
         layout.addWidget(self.source)
+        layout.addWidget(QLabel(i18n.t('GitHub 更新代理（仅影响检查和下载）')))
+        self.proxy_mode=QComboBox()
+        for title,mode in update_proxy.MODE_NAMES:self.proxy_mode.addItem(i18n.t(title),mode)
+        self.proxy_address=QLineEdit(self)
+        self.proxy_address.setPlaceholderText('http://127.0.0.1:7890')
+        self.proxy_address.setMaxLength(512)
+        try:self.initial_proxy=update_proxy.load()
+        except ValueError:
+            self.initial_proxy=None
+            layout.addWidget(QLabel(i18n.t('更新代理设置无效，请在更新设置中重新保存。')))
+        mode,address=self.initial_proxy or update_proxy.DEFAULT
+        self.proxy_mode.setCurrentIndex(max(0,self.proxy_mode.findData(mode)))
+        self.proxy_address.setText(address)
+        self.proxy_mode.currentIndexChanged.connect(self._show_proxy)
+        layout.addWidget(self.proxy_mode)
+        layout.addWidget(self.proxy_address)
+        self._show_proxy()
         self.key = QLineEdit(self)
         self.key.setEchoMode(QLineEdit.Password)
         self.clear_key = QCheckBox(i18n.t("清除本机保存的 CD-KEY"),self)
@@ -156,11 +180,21 @@ class PackageSettings(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _show_proxy(self,*_):
+        self.proxy_address.setVisible(self.proxy_mode.currentData()=='manual')
+
     def accept(self):
         from pyappify import package_update
         source = self.source.currentData()
         key = self.key.text().strip()
         try:
+            proxy=update_proxy.validate(self.proxy_mode.currentData(),self.proxy_address.text())
+        except ValueError as exc:
+            QMessageBox.warning(self,i18n.t('更新设置'),i18n.t(str(exc)))
+            return
+        try:
+            if proxy!=self.initial_proxy:
+                self.initial_proxy=update_proxy.save(*proxy)
             if source != self.initial:
                 package_update.set_update_source(source)
                 self.initial = source

@@ -29,6 +29,7 @@ class Control(QObject):
         self._last_status_text=''
         self._last_status_task=''
         self._last_queue_text=''
+        self.last_capture={}
         i18n.on_change(self._retranslate)
 
     @property
@@ -84,6 +85,7 @@ class Control(QObject):
         p.suite.command_result=None
         self.run=uuid.uuid4().hex
         self.task=task
+        self.last_capture={}
         self.pid=self.child=None
         self.sent=self.stopping=False
         self.disabled=[page for name,page in p.pages.items() if name!='logs' and page.isEnabled()]
@@ -163,6 +165,10 @@ class Control(QObject):
             for data in link.packets(self.pipe):
                 if not self.sent:raise ValueError('执行端未就绪')
                 if not self.stopping:self.deadline=time.monotonic()+30
+                if 'capture' in data:
+                    sample=link.capture_counters(data['capture'])
+                    if sample:
+                        self.last_capture=dict(sample,task=self.task,sampled_at=time.strftime('%Y-%m-%d %H:%M:%S'))
                 if 'done' in data:
                     self.p.suite.command_result=data.get('result')
                     self.p.daily.close_assistant=data.get('close') is True

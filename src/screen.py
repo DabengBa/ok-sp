@@ -280,13 +280,23 @@ def _window_issue(h):
     return ''
 
 
+def _session_issue(pid):
+    """A saved HWND can outlive a desktop. Never fall through to another session."""
+    try:
+        if win32ts.ProcessIdToSessionId(pid)!=win32ts.ProcessIdToSessionId(os.getpid()):
+            return '目标窗口不在当前 Windows 会话，请在游戏所在桌面重新绑定'
+    except (pywintypes.error,OSError,psutil.Error):
+        return '无法核实游戏窗口所在的 Windows 会话，请检查权限或重新绑定'
+    return ''
+
+
 def game_identity(h):
     try:
         if _window_issue(h):return None
         pid=win32process.GetWindowThreadProcessId(h)[1]
         process=psutil.Process(pid)
-        if process.name().lower()==GAME:return h,pid,process.create_time()
-    except (psutil.Error,w.error):
+        if process.name().lower()==GAME and not _session_issue(pid):return h,pid,process.create_time()
+    except (psutil.Error,w.error,OSError):
         return None
 
 
@@ -313,7 +323,7 @@ def game_window_issue(pids=None):
             h,pid,_=_binding
             if pid not in pids or not w.IsWindow(h) or win32process.GetWindowThreadProcessId(h)[1]!=pid:
                 return '绑定窗口已关闭，请重新绑定'
-            return _window_issue(h) or '绑定的进程已变化，请重新绑定'
+            return _session_issue(pid) or _window_issue(h) or '绑定的进程已变化，请重新绑定'
         if not pids:return '未发现游戏进程'
         handles=[]
         w.EnumWindows(lambda h,_:handles.append(h),None)
@@ -321,8 +331,9 @@ def game_window_issue(pids=None):
         reasons={}
         for h in handles:
             try:
-                if win32process.GetWindowThreadProcessId(h)[1] not in pids:continue
-                reason=_window_issue(h)
+                pid=win32process.GetWindowThreadProcessId(h)[1]
+                if pid not in pids:continue
+                reason=_session_issue(pid) or _window_issue(h)
                 if not reason:
                     matches+=1
                 else:
@@ -338,9 +349,11 @@ def game_window_issue(pids=None):
         return '无法检查游戏窗口，请核对运行权限'
 
 
-def is_game(h):
+def is_game(h,*,return_identity=False):
+    """Optionally return the exact matching session in the same window check."""
     identity=game_identity(h)
-    return identity is not None and (_binding is None or identity==_binding)
+    if _binding is not None and identity!=_binding:identity=None
+    return identity if return_identity else identity is not None
 
 def game_windows():
     handles=[]
@@ -371,7 +384,7 @@ def read_only(h):
     except Exception as exc:
         # An unknown privilege state is not permission to send input. Fail
         # closed so an elevated game stays read-only until access can be checked.
-        logging.warning("权限查询失败，按只读处理: %s",exc)
+        logging.warning("权限查询失败，按只读处理: %s",type(exc).__name__)
         return True
 
 class Capture:
@@ -379,6 +392,8 @@ class Capture:
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
     def __init__(self, validator=None, health=None, sticky_fallback=False):
+        from diagnostics import MemorySpan
+        self.resources=MemorySpan('capture')
         self.validator=validator
         self.health=health or CAPTURE_HEALTH
         self.sticky_fallback=sticky_fallback
@@ -399,6 +414,7 @@ class Capture:
         self.cam = self.sig = self.prev = None
         self.waiting_for_frame=False
         self.method=''
+        self.resources.close()
 
     def _fail_backend(self,name):
         tries=self.failures.get(name,0)+1
@@ -476,6 +492,7 @@ class Capture:
                         raise ValueError("连续静帧，重连")
                     raise StaleFrame("等待游戏画面变化")
                 self.health.note_frame(now,changed)
+                self.resources.frame(thumb=self.prev)
                 self.failures.pop(name,None)
                 self.backoff.pop(name,None)
                 return np.ascontiguousarray(frame[:, :, :3])
@@ -489,6 +506,7 @@ class Capture:
         raise CaptureUnavailable("窗口画面不可用，等待游戏恢复")
 
     def _open(self,h,width,height,sig,name,ctor):
+            self.resources.begin(sticky=self.sticky_fallback,backend=name)
             window = SimpleNamespace(hwnd=h, width=width, height=height, exists=True,
                 visible=True, capture_target_signature=sig, app_exit_event=threading.Event())
             self.cam = ctor(window)

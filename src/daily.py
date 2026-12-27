@@ -1,5 +1,6 @@
 """Window-scoped daily route. No arbitrary popup confirmation and no stamina refills."""
 import time
+from resilience import PauseBackoff
 from contextlib import contextmanager
 from dataclasses import replace
 from PySide6.QtCore import Signal
@@ -8,23 +9,23 @@ from silver_match import ITEMS, TARGETS
 import cv2
 from actions import BasicAttack, InputAttempt, down, perform, background_input, background_combat
 from combat import Guard, SimpleModeWatch, active, combat_frame_limit, defense_strip
+from combat_health import HoldWatch
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
 import return_navigation
 import daily_roam as roam
 import game_exit
-from viewport import Viewport, game_frame, task_frame
+from viewport import Viewport, client_point, game_frame, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
-from screen import Capture, StaleFrame, is_game, locate, read_only, w
+from screen import Capture, CaptureUnavailable, StaleFrame, binding, game_identity, is_game, locate, read_only, w
 from simple_combat import Setup, verified_this_run, remember_verified
 from vision import Vision, Seen, interaction_label
+from ui_guard import StableRegion, UiOperation, hotel_handoff, note_gesture, trace_ui
 
 clock=time.monotonic
 F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
-PAGE_MISSING='未识别到预期页面，已停止操作'
-RECEIPT_MISSING='未识别到「获得道具」确认按钮'
 START_PAGES={
     'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
@@ -178,6 +179,7 @@ class Ledger:
         self.training=TrainingProgress(plan.training) if plan.training else None
         self.confirmed=0
         self.leisure=0
+        self.free_claims=0
         self.coffee_skipped=False
         self.completed_steps=set()
         self.item_used=False
@@ -294,9 +296,10 @@ class Ledger:
         return min(self.left,self.remaining)>=self.plan.unit
 
     def summary(self):
-        if not self.plan.budget:msg='未勾选清体力'
+        if not self.plan.budget:msg='本次未分配历练预算'
         elif not self.limit:msg='体力不足一份，已跳过历练'
         else:msg=f'历练 {self.confirmed}/{self.limit} 点'
+        if self.plan.budget_source:msg+=f' · 预算 {self.plan.total_budget} 点（{self.plan.budget_source}）'
         if self.training and self.training.summary():msg+=' · '+self.training.summary()
         if self.leisure:msg+=f' · 咖啡 {self.leisure} 点空闲行程'
         if self.weekly_trial or (self.training and self.training.exhausted):msg+=' · 周本次数已用完，本场无奖励'
@@ -553,6 +556,53 @@ class RewardApproach:
         return False
 
 
+class ObservationTimeout(RuntimeError):
+    """A bounded read ended without two matching frames."""
+
+
+def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=None):
+    """Only repeat a read inside the current transaction, never the action."""
+    pauses=PauseBackoff()
+    options={'still':still} if still is not None else {}
+    def guard():
+        check=getattr(getattr(route,'job',None),'handoff_check',None)
+        if check:
+            route.job.paused=True
+            check()
+        original=vars(route).get('run_identity')
+        if (route.stop.is_set() or locate()!=route.h or owner(route.h)!=route.identity
+                or original and game_identity(route.h)!=original
+                or read_only(route.h)):
+            raise roam.ReviewRequired('等待期间游戏窗口或权限变化，未继续任务')
+    while True:
+        try:
+            value=route.stable(read,reason,timeout=timeout,**options)
+        except (ObservationTimeout,StaleFrame,CaptureUnavailable) as exc:
+            if isinstance(exc,ObservationTimeout) and retry_if and not retry_if():
+                if pauses.count:guard()
+                raise
+            # This also covers the period between a debit and its receipt.
+            # A window change must never become an ordinary task retry.
+            op=hotel_handoff()
+            if op:
+                op.rechecks+=1
+                if isinstance(exc,StaleFrame):op.gap='stale_frame'
+                elif isinstance(exc,CaptureUnavailable):op.gap='unavailable'
+            seconds=pauses.next(key,task='daily')
+            route.note(pauses.describe('画面核对',seconds,reason+'，只读复核'))
+            with pauses.waiting():
+                for i in range(int(seconds*5)):
+                    if i%5==0:guard()
+                    route.wait(.2)
+                guard()
+        except RuntimeError:
+            if pauses.count:guard()
+            raise
+        else:
+            if pauses.count:guard()
+            return value
+
+
 class Route:
     def __init__(self,job,h):
         self.job=job
@@ -562,21 +612,36 @@ class Route:
         self.attack=job.attack
         self.h=h
         self.identity=owner(h)
+        self.run_identity=vars(job).get('run_identity')
         self.reader=Vision()
         self.cam=Capture()
         self.epoch=0
-        self.free=0
         self.follow_pin=False
         self.at_detail=False
         self.note=job.progress.emit
         self.shape=None
         self.stamp=0
 
+    # A temporary capture failure replaces the route, not the run ledger.
+    @property
+    def free(self):
+        return self.book.free_claims
+
+    @free.setter
+    def free(self,count):
+        self.book.free_claims=count
+
     def valid(self,allow_background=None):
         if allow_background is None:allow_background=self.plan.background
-        return (not self.stop.is_set() and not down(0x77) and is_game(self.h)
-                and owner(self.h)==self.identity and (allow_background or w.GetForegroundWindow()==self.h)
-                and not w.IsIconic(self.h))
+        if self.stop.is_set():return False
+        if down(0x77):
+            self.stop.set()
+            return False
+        original=vars(self).get('run_identity')
+        if original:
+            if binding() not in (None,original) or game_identity(self.h)!=original:return False
+        elif not is_game(self.h) or owner(self.h)!=self.identity:return False
+        return (allow_background or w.GetForegroundWindow()==self.h) and not w.IsIconic(self.h)
 
     def wait(self,seconds):
         if down(0x77) or self.stop.wait(seconds):
@@ -605,9 +670,17 @@ class Route:
             if foreground!=(w.GetForegroundWindow()==self.h):
                 self.attack.release()
                 self.epoch+=1
+                trace_ui('daily','capture','focus_changed')
                 self.wait(.05)
                 continue
             self.stamp=clock()
+            if vars(self).get('last_background') is foreground:
+                # Switching between two successful grabs also invalidates the
+                # first read. Never combine a background and foreground bill.
+                self.attack.release()
+                self.epoch+=1
+                trace_ui('daily','capture','focus_changed')
+            self.last_background=not foreground
             layout=Viewport.detect(raw)
             if self.shape is not None and self.shape!=layout:
                 self.attack.release()
@@ -626,40 +699,98 @@ class Route:
             limit=clock()+90
             while not self.valid(allow_background):
                 self.wait(.12)
-                if clock()>limit or not w.IsWindow(self.h) or owner(self.h)!=self.identity:
-                    raise RuntimeError('游戏窗口变化或长时间未返回')
+                if not w.IsWindow(self.h) or owner(self.h)!=self.identity:
+                    raise roam.ReviewRequired('游戏窗口已变化，未转交每日任务')
+                if clock()>limit:raise RuntimeError('游戏窗口长时间未返回')
             self.wait(.35)
             self.note('已回到游戏 · 重新识别')
 
-    def stable(self,read,reason,timeout=7):
+    def stable(self,read,reason,timeout=7,*,still=None,same=None):
+        if still is None:return self._read_stable(read,reason,timeout,same=same)
+        if same is not None:raise ValueError('账单核对不能使用导航容差')
+        with UiOperation('daily','bill','balance_check',getattr(self,'last_background',None)) as op:
+            op.dispatch('read_only')
+            return self._read_stable(read,reason,timeout,still,op)
+
+    def _read_stable(self,read,reason,timeout,still=None,op=None,*,same=None):
         # Independent captures, including a new OCR reading before a debit.
         previous=None
         epoch=self.epoch
-        end=clock()+timeout
+        started=clock()
+        end=started+timeout
+        settle=StableRegion() if still is not None else None
         while clock()<end:
             img=self.frame()
+            # Capture recovery and OCR can each outlive the debit deadline.
+            # Never authorize a late second match even if the image is fresh.
+            if settle is not None and clock()>=end:break
             if self.epoch!=epoch:
                 previous=None
                 epoch=self.epoch
-                end=clock()+timeout
+                # Repeated focus or size changes cannot extend a debit check.
+                if settle is None:end=clock()+timeout
+            if settle is not None and not settle.ready(still(img),self.stamp,key=epoch):
+                previous=None
+                self.wait(.13)
+                continue
             value=read(img)
+            if settle is not None and clock()>=end:break
             key=(value,self.shape,self.epoch)
-            if value is not None and key==previous and self.valid() and clock()-self.stamp<1.1:
+            # A navigation label may move a few pixels between OCR passes.
+            # Keep semantic fields, layout and capture epoch exact. Always
+            # return the current point, never an average or an old location.
+            if (value is not None and previous is not None and previous[0] is not None
+                    and key[1:]==previous[1:] and (value==previous[0] or
+                        (settle is None and same and same(previous[0],value)))
+                    and self.valid() and clock()-self.stamp<1.1):
+                if settle is not None:
+                    op.background=getattr(self,'last_background',None)
+                    elapsed=(clock()-started)*1000
+                    op.finish('verified',observed_ms=elapsed)
+                    trace_ui('daily','bill','verified',elapsed_ms=elapsed)
                 return value
             previous=key
             self.wait(.13)
-        raise RuntimeError(reason)
+        if settle is not None:
+            op.background=getattr(self,'last_background',None)
+            elapsed=(clock()-started)*1000
+            op.finish('timeout',observed_ms=elapsed)
+            trace_ui('daily','bill','timeout',elapsed_ms=elapsed)
+        raise ObservationTimeout(reason)
 
     def page(self,*names,timeout=9,starting=False):
+        anchor=None
         def check(img):
+            nonlocal anchor
+            if 'pass_receipt' in names:
+                point=dv.pass_reward_dialog(img,self.reader)
+                if point:
+                    # Keep a fixed anchor across the two frames, not a Boolean:
+                    # different confirmation buttons cannot agree by accident.
+                    if not anchor or max(abs(a-b) for a,b in zip(anchor,point))>3:anchor=point
+                    return 'pass_receipt',anchor
+                anchor=None
+                if point is not None:return None
             s=start_stage(img,self.reader,self.plan) if starting else dv.navigation(img)
             return s if s in names else None
-        return self.stable(check,PAGE_MISSING,timeout)
+        return wait_observation(self,check,'未识别到预期页面',timeout)
 
     def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False):
+        original=vars(self).get('run_identity')
+        menu=move=='menu'
+        step='menu' if menu else 'input'
+        if original and read_only(self.h):
+            trace_ui('daily',step,'read_only')
+            raise roam.ReviewRequired(PERMISSION)
         seen=Seen('每日任务',move,tuple(2*v for v in point))
-        bg=w.GetForegroundWindow()!=self.h
+        previous=w.GetForegroundWindow()
+        bg=previous!=self.h
+        if vars(self).get('last_background',bg)!=bg:
+            trace_ui('daily',step,'focus_changed')
+            if menu:trace_ui('daily',step,'game_background' if bg else 'game_foreground')
+            raise StaleFrame('日常 · 识别后前后台切换，未沿用旧画面输入')
         if bg and not self.plan.background:
+            if menu:trace_ui('daily',step,'background_disabled')
             raise RuntimeError('仅前台输入 · 游戏已切至后台，已取消本次操作')
         cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
                  cursor_sync=self.plan.cursor_sync,mouse_guard=self.plan.mouse_guard,allow_covered_input=self.plan.background)
@@ -702,13 +833,51 @@ class Route:
             # Recheck the age of the decision after waiting for an idle cursor.
             cfg.update(daily_button=True,stay_click=True,
                        refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<1.1)
-        dispatch=background_input if bg else perform
+        sender=background_input if bg else perform
+        def route_label():
+            # Retain only bounded categories. HWND, screen coordinates and
+            # the identity of the covering window stay local to this call.
+            method={'WGC':'wgc','WGC HDR':'hdr','窗口 RenderFull':'gdi'}.get(self.cam.method,'other')
+            try:
+                # Escape has no cursor target. Sample only the viewport centre
+                # and record the sync setting without moving the cursor.
+                pos=w.ClientToScreen(self.h,client_point(self.shape,(1280,720) if menu else seen.point))
+                target='visible' if w.WindowFromPoint(pos)==self.h else 'covered'
+            except (OSError,w.error,ValueError):target='unknown'
+            return '_'.join(('menu_'+method if menu else method,'bg' if bg else 'fg',
+                             'center_'+target if menu else target,'sync' if self.plan.cursor_sync else 'direct'))
+        def report_focus(route,current):
+            if current!=previous:
+                trace_ui('daily',route,'game_foreground' if current==self.h else
+                         'game_background' if previous==self.h else 'other_foreground')
+        def dispatch(*args):
+            if not menu and (move!='click' or not original):return sender(*args)
+            route=step if menu else route_label()
+            before=w.GetForegroundWindow()
+            if (before!=self.h)!=bg:
+                if menu:
+                    cfg['attempt'].switched=True
+                    trace_ui('daily',route,'switched_before_down')
+                    report_focus(route,before)
+                    return False
+                trace_ui('daily',route,'focus_changed')
+                return False
+            sent=sender(*args)
+            current=w.GetForegroundWindow()
+            result='sent' if sent else 'not_sent'
+            if menu and not sent:
+                attempt=cfg['attempt']
+                if attempt.switched:result='switched_after_down' if attempt.pressed else 'switched_before_down'
+                elif attempt.pressed:result='unconfirmed'
+            trace_ui('daily',route,result)
+            report_focus(route,before if menu and current==previous else current)
+            return sent
         if nav_check:
             scrolling=move in ('scroll_down','scroll_up')
             cfg['training_strip']=scrolling and self.plan.group=='行装整顿'
             action='滚动副本列表' if scrolling else '再来一次' if point==(810,660) else f'副本列表点击 {point}'
             for retry in range(2):
-                if not refresh_nav(force=bool(retry)):
+                if not refresh_nav(force=bool(retry) or point in ((1087,658),(994,659))):
                     raise RuntimeError(f'历练 · {action} · 未能复核原目标，已取消输入')
                 if dispatch(self.h,move,seen,cfg,self.valid,self.shape):break
                 if retry or attempt.pressed or attempt.switched or attempt.cursor_wait_timeout or not self.valid():
@@ -717,10 +886,63 @@ class Route:
                     raise RuntimeError(f'历练 · {action} · {reason}')
                 self.note(f'历练 · {action}未发出，重新核对当前页面')
                 self.wait(.2)
-        elif clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
-            if move in ('turn_left','turn_right','walk','near','left','right','back'):
-                raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
-            raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
+        else:
+            if menu and original:step=route_label()
+            age=clock()-self.stamp
+            stale=age>1.1
+            op=hotel_handoff()
+            if op:op.background=bool(bg)
+            if op or menu:cfg['attempt']=InputAttempt()
+            try:
+                sent=not stale and dispatch(self.h,move,seen,cfg,self.valid,self.shape)
+            except Exception as exc:
+                if op and cfg['attempt'].pressed:op.dispatch('unknown')
+                if menu:
+                    trace_ui('daily',step,'error_after_down' if cfg['attempt'].pressed else 'error_before_down')
+                    if cfg['attempt'].pressed:
+                        raise roam.ReviewRequired('日常 · 返回键已按下，结果待核对，未重复发送') from None
+                    if isinstance(exc,PermissionError) or getattr(exc,'winerror',None)==5:
+                        trace_ui('daily',step,'access_denied')
+                        raise roam.ReviewRequired(PERMISSION) from None
+                    if isinstance(exc,(OSError,w.error)):
+                        raise RuntimeError('日常 · 系统未发送返回键，请核对游戏窗口') from None
+                raise
+            if op:
+                if stale:op.finish('stale_frame')
+                else:op.delivered(sent,cfg['attempt'])
+            elif move=='click':note_gesture(bg,sent,stale=stale)
+            if not sent:
+                if menu:
+                    if stale:
+                        trace_ui('daily',step,'stale_frame',elapsed_ms=age*1000)
+                        raise StaleFrame('日常 · 菜单画面已过期，未发送返回键')
+                    if original and (binding() not in (None,original) or game_identity(self.h)!=original):
+                        trace_ui('daily',step,'window_changed')
+                        raise roam.ReviewRequired('日常 · 游戏窗口已变化，未继续操作')
+                    if original and read_only(self.h):
+                        trace_ui('daily',step,'read_only')
+                        raise roam.ReviewRequired(PERMISSION)
+                    # The key can already have toggled the menu even when a
+                    # focus change before key-up made the sender return False.
+                    if cfg['attempt'].pressed:
+                        raise roam.ReviewRequired('日常 · 返回键已按下，结果待核对，未重复发送')
+                    if cfg['attempt'].switched:
+                        raise StaleFrame('日常 · 输入时前后台切换，未发送返回键')
+                    if original:
+                        from viewport import physical_shape
+                        height,width=physical_shape(self.shape)
+                        try:
+                            if w.IsIconic(self.h):reason='minimized'
+                            elif w.GetClientRect(self.h)!=(0,0,width,height):reason='resized'
+                            else:reason=None
+                        except (OSError,w.error):reason='window_unavailable'
+                        if reason:
+                            trace_ui('daily',step,reason)
+                            raise StaleFrame('日常 · 游戏窗口状态变化，未发送返回键')
+                    raise RuntimeError('日常 · 返回键未发出，请检查窗口状态和手动按键')
+                if move in ('turn_left','turn_right','walk','near','left','right','back'):
+                    raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
+                raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
 
     def click(self,x,y,*,nav_check=None):
@@ -882,6 +1104,12 @@ class Route:
                     'verify':'返回协助总览核对派遣状态'}
             if op not in labels or (op=='repeat' and 'offer' in sent):
                 raise RuntimeError('一键派遣 · 协助页面发生变化，已暂停')
+            if op=='offer':
+                # The same row can turn into Recall while OCR is running.
+                # Do not let an old free-slot observation authorize that row.
+                epoch=self.epoch
+                if read(self.frame())!=(op,x,y) or self.epoch!=epoch:
+                    raise roam.ReviewRequired('一键派遣 · 空位或协助按钮已变化，未打开派遣页，请手动核对')
             self.note('一键派遣 · '+labels[op])
             sent.add(op)
             started=started or op in ('begin','repeat')
@@ -916,44 +1144,31 @@ class Route:
         self.note('大月卡 · 已达本周经验上限，关闭侦探行令')
         self.home()
 
-    def pass_confirm_point(self):
-        # OCR centers can jitter by a pixel. Keep the latest point; the
-        # two-frame check only verifies that the receipt is still on screen.
-        point=None
-        def read(img):
-            nonlocal point
-            point=dv.pass_reward_confirm(img,self.reader)
-            if not point:return None
-            return True
-        try:self.stable(read,RECEIPT_MISSING,4)
-        except RuntimeError as exc:
-            if str(exc)!=RECEIPT_MISSING:raise
-            return None
-        return point
-
     def pass_finish(self,tab):
         # 纪事 can grant experience directly or show a level-up overlay.
         # 行录 can show 已获得. Never confirm a purchase or a choice dialog.
-        receipts=3
-        def wait_page(timeout=11):
-            nonlocal receipts
-            while True:
-                try:
-                    return self.page(*PASS,'pass_up','got',timeout=timeout)
-                except RuntimeError as exc:
-                    if str(exc)!=PAGE_MISSING:raise
-                    if receipts<=0:raise
-                    point=self.pass_confirm_point()
-                    if not point:raise
-                    self.click(*point)
-                    receipts-=1
-        for _ in range(3):
-            state=wait_page()
+        if tab not in PASS:raise ValueError('未确认行令领取页')
+        confirmed=False
+        for _ in range(4):
+            state=self.page(*PASS,'pass_up','got','pass_receipt',timeout=11)
+            if isinstance(state,tuple) and state[0]=='pass_receipt':
+                if confirmed:raise roam.ReviewRequired('行令回执未关闭，未重复确认')
+                point=state[1]
+                epoch,shape=self.epoch,self.shape
+                def receipt(img):
+                    fresh=dv.pass_reward_dialog(img,self.reader)
+                    if (fresh and epoch==self.epoch and shape==self.shape and
+                            max(abs(a-b) for a,b in zip(point,fresh))<=3):return fresh
+                fresh=receipt(self.frame())
+                if not fresh:raise roam.ReviewRequired('行令回执已变化，未点击确认')
+                self.click(*fresh,nav_check=receipt)
+                confirmed=True
+                continue
             if state=='got':
                 self.click(640,661)
             elif state=='pass_up':
                 self.wait(1.2)
-                if wait_page(9)=='pass_up':
+                if self.page(*PASS,'pass_up','got','pass_receipt')=='pass_up':
                     self.click(640,555)
             else:
                 if state==tab:
@@ -1021,7 +1236,13 @@ class Route:
             self.note('日常活跃 · 城中漫游')
             self.todo('roam')
             full=self.collect_tiers()
-            action=roam.next_task(self,coffee,item) if not full and (coffee or item) else ''
+            action=''
+            if not full and (coffee or item):
+                try:action=roam.next_task(self,coffee,item)
+                except ObservationTimeout:
+                    # Optional activities must not restart the daily queue or
+                    # reuse an old row after the list moved during a scroll.
+                    self.note('城中漫游 · 任务列表未稳定，跳过本次补活跃，不追加消耗')
             if action=='item':
                 item=False
                 roam.use_food(self)
@@ -1101,7 +1322,7 @@ class Route:
         def read_list(img):
             return dv.training_choice(self.reader,img,plan.group,plan.name,plan.unit)
         try:
-            pt,available=self.stable(read_list,'分类或当前体力无法核对')
+            pt,available=self.stable(read_list,'分类或当前体力无法核对',same=dv.same_training_choice)
         except RuntimeError:
             try:
                 self.note('历练 · 未核对分类/体力：'+
@@ -1133,7 +1354,7 @@ class Route:
             return dv.destination(self.reader,img,plan.name) or ('scroll_down',)
         limit=14 if strip else 5
         for index in range(limit+1):
-            target=self.stable(read_card,'副本列表未稳定')
+            target=self.stable(read_card,'副本列表未稳定',same=dv.same_training_point)
             if len(target)==2:break
             if index==limit:raise RuntimeError(f'滚动后未找到「{plan.name}」和对应的前往按钮')
             self.send(target[0],(935,411),nav_check=lambda img,decision=target:(935,411) if read_card(img)==decision else None)
@@ -1151,12 +1372,20 @@ class Route:
             evidence.clear()
             return dv.travel(self.reader,img,plan,evidence)
         reason='未确认副本详情或地图上的副本名、费用和前往按钮'
-        try:dest=self.stable(destination,reason)
+        fee_rechecks=0
+        def fee_pending():
+            nonlocal fee_rechecks
+            if not evidence.get('cost_ocr') or evidence.get('conflict') or fee_rechecks>=3:return False
+            fee_rechecks+=1
+            self.note(f'历练 · {plan.name} · 地图费用未核实，仍需每份 {plan.unit} 点，未点击前往')
+            return True
+        try:
+            dest=wait_observation(self,destination,reason,7,key='navigation',retry_if=fee_pending)
         except RuntimeError as exc:
             if str(exc)!=reason:raise
-            if evidence.get('cost_ocr'):
-                self.note('历练 · 地图费用核对失败 · '+' / '.join(evidence['cost_ocr']))
             missing=evidence.get('wait','未连续两帧确认同一目标或识别耗时过长')
+            if evidence.get('cost_ocr'):
+                raise roam.ReviewRequired(f'历练 · {plan.name} · {missing}，未点击前往，请手动核对地图费用后继续') from exc
             raise RuntimeError(f'历练导航未通过核对 · {plan.name} · {missing}') from exc
         if dest[0]=='detail':
             self.at_detail=True
@@ -1329,11 +1558,13 @@ class Route:
         guard=Guard() if auto else None
         mode_watch=SimpleModeWatch() if auto and not director and not self.plan.assume_combat else None
         cfg=dict(auto_combat=auto,background=self.plan.background,mouse_guard=self.plan.mouse_guard,
+                 cursor_sync=self.plan.cursor_sync,
                  combat_background=self.plan.combat_background,guard=self.plan.guard,dodge=self.plan.dodge)
         if director:
             cfg.update(team_rotation=self.job.rotation_plan,assume_combat=True)
             guard.upper_ray=guard.repeat_prompts=True
         permit=background_combat(cfg)
+        hold_watch=HoldWatch() if permit and not director else None
         def allowed():
             return permit and self.valid(True) and w.GetForegroundWindow()!=self.h
         previous_bg=False
@@ -1354,6 +1585,7 @@ class Route:
             now=clock()
             bg=permit and w.GetForegroundWindow()!=self.h
             switched=previous_bg!=bg
+            if hold_watch and (switched or self.epoch!=epoch):hold_watch.reset()
             if self.epoch!=epoch:
                 epoch=self.epoch
                 if guard and not switched:guard.reset()
@@ -1378,13 +1610,13 @@ class Route:
                 if switched:director.interrupt(now)
                 guard.audio_hint=director.audio(self.job.assists,self.h,self.stamp)
                 cue=guard.observe(img,now,self.plan.dodge_ms if self.plan.dodge else 0,
-                                  strip_override=self.defense_band)
+                                  strip_override=self.defense_band,background=bg)
                 if cue is None:
                     director.interrupt(now,lost=True)
                 elif hasattr(director.rotation,'hud_returned'):
                     director.rotation.hud_returned(now)
             else:
-                cue=guard.observe(img,now,prompts_only=True,strip_override=self.defense_band) if auto else None
+                cue=guard.observe(img,now,prompts_only=True,strip_override=self.defense_band,background=bg) if auto else None
             if switched and not cue:continue  # Never advance the reward route on a handoff.
             fighting=cue is not None if auto else active(img)
             if fighting:
@@ -1408,6 +1640,13 @@ class Route:
                 valid=allowed if bg else self.valid
                 limit=combat_frame_limit(move)
                 reacting=move in ('guard','dodge') and getattr(self.plan,move)
+                retry_hold=False
+                if hold_watch:
+                    if (bg and status=='战斗中' and not move and self.attack.posted
+                            and not self.attack.defend_until and clock()-self.stamp<limit):
+                        retry_hold=hold_watch.observe(img,self.stamp)=='retry_hold'
+                    else:
+                        hold_watch.reset()
                 if clock()-self.stamp<limit:
                     if director and seen>=2:
                         dispatch=background_input if bg else perform
@@ -1416,7 +1655,12 @@ class Route:
                                 self.shape,guard,move):
                             self.wait(.033)
                             continue
-                    holding=self.attack.update(self.h,bg,valid,self.shape,cfg,reaction=reacting)
+                    wait_repeat=(bg and not reacting and guard.details.get('decision')=='latched'
+                                 and guard.bg_retries and guard.repeat_until>now)
+                    options=dict(cfg,wait_repeat=wait_repeat,recover_hold=retry_hold) if wait_repeat or retry_hold else cfg
+                    holding=self.attack.update(self.h,bg,valid,self.shape,options,reaction=reacting,retry=retry_hold)
+                    if retry_hold:
+                        self.note('历练 · 角色区域静止，已重新投递后台普攻' if holding else '历练 · 后台普攻补按未发送')
                     if bg and holding and not reported_hold:
                         reported_hold=True
                         self.note('历练 · 已向后台游戏窗口发送普攻长按')
@@ -1425,8 +1669,9 @@ class Route:
                         attempt=InputAttempt()
                         age_ms=round((clock()-self.stamp)*1000)
                         sent=dispatch(self.h,move,Seen(status,move,point),dict(cfg,holding_attack=False,attempt=attempt),valid,self.shape)
+                        guard.prompt_result(move,bg,sent)
                         if not sent and not attempt.pressed:guard.unsent_prompt(move)
-                        retry=' · 补按' if guard.details.get('decision')=='repeat' else ''
+                        retry=guard.retry_label()
                         self.note('历练 · '+status+retry+f' · 取帧后 {age_ms}ms'+(' · 已发送' if sent else ' · 输入忙，跳过本次'))
                     elif reacting:
                         guard.unsent_prompt(move)
@@ -1438,6 +1683,7 @@ class Route:
                 continue
             # Simplified mode hides the entire HUD during ultimate animations.
             # Never start an attack here or carry it onto a known page.
+            if hold_watch:hold_watch.reset()
             if (auto and not director and seen>=2 and not (weekly and dv.weekly_complete(img))
                     and not dv.navigation(img) and not dv.prompt(img,'take',self.reader)
                     and clock()-self.stamp<.16
@@ -1520,13 +1766,21 @@ class Route:
         if self.book.weekly_trial:
             self.leave_weekly_trial()
             return False
-        b=self.stable(lambda a:dv.bill(self.reader,a),'未识别到奖励档位和体力余额')
+        b=wait_observation(self,lambda a:dv.bill(self.reader,a),'未识别到奖励档位和体力余额',7,
+                           key='bill',still=dv.claim_balance)
         n=self.book.choice(b)
         if resumed:self.book.cap_to_balance(b.available)
-        if not n:raise RuntimeError('剩余预算或体力不足一份，未领取')
+        bg=getattr(self,'last_background',None)
+        if not n:
+            UiOperation('daily','claim','budget_guard',bg).finish('blocked')
+            raise RuntimeError('剩余预算或体力不足一份，未领取')
         if n!=b.selected:
-            self.click(876,319 if n==1 else 408)
-            b=self.stable(lambda a:dv.bill(self.reader,a),'领取倍率未确认')
+            with UiOperation('daily','multiplier','payment_verified',bg) as multiplier:
+                with multiplier.gesture():self.click(876,319 if n==1 else 408)
+                if not multiplier.dispatched:multiplier.dispatch('unknown')
+                b=wait_observation(self,lambda a:dv.bill(self.reader,a),'领取倍率未确认',7,
+                                   key='multiplier',still=dv.claim_balance)
+                multiplier.finish('verified' if b.selected==n else 'no_response')
         if b.selected!=n or self.book.choice(b)!=n:raise RuntimeError('领取倍率没有切换成功，未领取')
         amount=n*b.unit
         self.note(f'历练 · {n} 倍 · 本次 {amount} 点 · 原有 {b.available} 点')
@@ -1546,27 +1800,29 @@ class Route:
                 amounts={k:v for k,v in fresh.items() if previous.get(k)==v}
                 previous=fresh
             return value
-        with roam.payment(self,'energy',amount):
+        with UiOperation('daily','claim','payment_verified',getattr(self,'last_background',None)) as op, \
+                roam.payment(self,'energy',amount):
             self.book.reserve(b)
-            self.click(754,502 if single else 510)
+            with op.gesture():self.click(754,502 if single else 510)
+            if not op.dispatched:op.dispatch('unknown')
             if single:
-                point=self.stable(receipt,
-                                  '未确认周本结算页，停止重复领取',18)
+                point=wait_observation(self,receipt,'未确认周本结算页，不重复领取',18,key='weekly_receipt')
                 self.click(*point)
                 def landed(a):
                     if dv.navigation(a)=='world':return 'world'
                     info=dv.detail(self.reader,a)
                     if info and info[0]==self.plan.name:return 'detail'
-                state=self.stable(landed,'未确认周本结算返回',20)
+                state=wait_observation(self,landed,'未确认周本结算返回',20,key='weekly_return')
                 self.at_detail=state=='detail'
                 result=(self.plan.unit,self.book.pending//self.plan.unit)
             else:
-                result=self.stable(receipt,'未见历练结算，停止重复领取',18)
+                result=wait_observation(self,receipt,'未见历练结算，不重复领取',18,key='training_receipt')
                 # The printed cost is more reliable than a false x2 badge.
                 if result and result[0]==self.book.pending:
                     result=(self.plan.unit,self.book.pending//self.plan.unit)
             # Only a matching, verified normal dungeon can repeat on takeover.
             again=self.book.settle(result,amounts=amounts,verified=verified) and (not resumed or (known and not single))
+            op.finish('receipt_confirmed')
         if training:
             if not verified:
                 self.note('培养目标 · 接手副本名称不明，仅计入总消耗，不抵扣指定材料缺口')
@@ -1725,8 +1981,13 @@ class Route:
                 if initial=='map':
                     self.stable(lambda a:dv.travel(self.reader,a,self.plan),'当前地图与目标副本不符')
                     self.note('历练 · 从已选副本地图返回，重新核对余额和战斗设置')
+                    trace_ui('daily','map_return','verified')
                     self.send('menu')
-                    initial=self.page('world','menu',*F2,timeout=12)
+                    try:initial=self.page('world','menu',*F2,timeout=12)
+                    except Exception:
+                        trace_ui('daily','map_return','unconfirmed')
+                        raise
+                    trace_ui('daily','map_return',{'world':'world','menu':'menu'}.get(initial,'list'))
                 if initial in F2:
                     self.note('历练 · 从待办事项直接接手，沿用当前游戏战斗设置')
                 else:
@@ -1838,11 +2099,13 @@ class Daily(Entry):
         for _ in range(30):
             if cancel(.1):return result+' · 已取消退出'
         try:
-            if not is_game(h) or owner(h)!=identity or read_only(h):
+            if (not is_game(h) or owner(h)!=identity or read_only(h)
+                    or (self.run_identity and game_identity(h)!=self.run_identity)):
                 return result+' · 游戏窗口变化，未退出'
             targets=game_exit.snapshot(identity[1],getattr(self,'game_launcher_path',None))
             if cancel(0):return result+' · 已取消退出'
-            if not is_game(h) or owner(h)!=identity or not targets[0].is_running():
+            if (not is_game(h) or owner(h)!=identity or not targets[0].is_running()
+                    or (self.run_identity and game_identity(h)!=self.run_identity)):
                 return result+' · 游戏窗口变化，未退出'
             w.PostMessage(h,0x0010,0,0)  # WM_CLOSE
             for _ in range(120):
@@ -1859,10 +2122,16 @@ class Daily(Entry):
         return result+' · 需要手动确认退出游戏，已保留助手'
 
     def loop(self,path,folder):
+        if self.stop.is_set():return self.stopped()
+        if self.book.pending or (self.ledger is not None and self.ledger.pending):
+            raise roam.ReviewRequired('上次日常账单待核对，未重新进入游戏或继续操作')
         msg=super().loop(path,folder)
         if msg!=READY or (self.plan.launch_only and not self.plan.exit_after):return msg
         h=locate()
         if not h:return '请先进入游戏大世界，或勾选启动游戏'
+        if ((self.run_identity and game_identity(h)!=self.run_identity)
+                or (getattr(self,'ready_owner',None) and owner(h)!=self.ready_owner)):
+            return '游戏窗口已变化，未转交每日任务'
         if read_only(h):return PERMISSION
         if self.stop.is_set():return self.stopped()
         if not self.plan.background and not focus(h):self.progress.emit('日常暂停 · 请切回游戏窗口')
@@ -1870,9 +2139,13 @@ class Daily(Entry):
             if self.plan.launch_only:return self.finish(h,owner(h),READY)
             self.progress.emit('正在核对日常起点 · 允许后台运行' if self.plan.background else '正在核对日常起点 · 请保持游戏在前台')
             route=Route(self,h)
+            if ((self.run_identity and game_identity(h)!=self.run_identity)
+                    or (getattr(self,'ready_owner',None) and route.identity!=self.ready_owner)):
+                route.cam.close()
+                return '游戏窗口已变化，未转交每日任务'
             result=route.execute()
             return self.finish(h,route.identity,result)
         except Exception as exc:
             if self.stop.is_set():return self.stopped()
-            # Entry.run catches this and runs the whole task again after 5 s.
+            # Entry.run rechecks this run with the original account and ledger.
             raise

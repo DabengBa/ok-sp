@@ -52,6 +52,15 @@ class Tasks:
     position:tuple
 
 
+def same_tasks(a,b):
+    """Ignore text noise on unrelated rows, not changes to a task or progress."""
+    if a.score!=b.score or a.entries!=b.entries or a.go!=b.go:return False
+    if not a.position or len(a.position)!=len(b.position):return False
+    def layout(page):
+        return sorted((row,name if name in TARGETS else '') for name,row in page.position)
+    return all(left==right and abs(y-v)<=1 for (y,left),(v,right) in zip(layout(a),layout(b)))
+
+
 def parse_rows(score,rows,buttons):
     """Join title, progress and action by row, never by OCR result order."""
     found={}
@@ -75,17 +84,34 @@ def parse_rows(score,rows,buttons):
     return Tasks(score,tuple(sorted(found.items())),go,position)
 
 
+def _activity_score(a,v):
+    rows=v.words(a,204,511,307,572,.85,2.4)
+    if rows:
+        if len(rows)!=1 or not re.fullmatch(r'[0-9]{1,3}',rows[0][0]):return -1
+        return int(rows[0][0])
+    # A single zero can disappear from a tight crop. Require the entire
+    # tier column in the wider read, then take only the separate bottom row.
+    column=sorted(v.words(a,105,131,338,612,.90,1.5),key=lambda row:row[2])
+    if len(column)!=7:return -1
+    title,x,y=column[0]
+    if title!='城中漫游' or abs(x-262)>15 or abs(y-159)>8:return -1
+    for (s,x,y),tier,centre in zip(column[1:-1],(100,80,60,40,20),(227,285,343,401,458)):
+        if s!=str(tier) or abs(x-269)>11 or abs(y-centre)>8:return -1
+    s,x,y=column[-1]
+    if abs(x-249)>15 or abs(y-543)>9 or not re.fullmatch(r'0|[1-9][0-9]?|100',s):return -1
+    return int(s)
+
+
 def tasks(a,v):
     if dv.scene(a)!='roam':return None
     if dv.collected(a,100):return Tasks(100,(),(),())
-    nums=[int(s) for s,x,y in v.words(a,204,511,307,572,.85,2.4) if re.fullmatch(r'\d{1,3}',s)]
-    if len(nums)!=1:return Tasks(-1,(),(),())
-    if nums[0]>=100:return Tasks(nums[0],(),(),())
+    score=_activity_score(a,v)
+    if not 0<=score<100:return Tasks(score,(),(),())
     # An OCR reading lower than a tier already checked off is inconsistent.
-    if any(nums[0]<t and dv.collected(a,t) for t in (20,40,60,80)):return Tasks(-1,(),(),())
+    if any(score<t and dv.collected(a,t) for t in (20,40,60,80)):return Tasks(-1,(),(),())
     rows=v.words(a,350,191,628,577,.81,2)
     buttons=v.words(a,964,193,1090,577,.83,1.8) if any(s=='使用任意1个消耗品' for s,_,_ in rows) else []
-    return parse_rows(nums[0],rows,buttons)
+    return parse_rows(score,rows,buttons)
 
 
 def finished_task(img,reader):
@@ -123,7 +149,7 @@ def next_task(route,coffee,item):
     targets=['精力']+(['空闲行程'] if coffee else [])+(['消耗品'] if item else [])
     visited=set()
     for step in range(30):
-        page=route.stable(read,'城中漫游任务列表未稳定')
+        page=route.stable(read,'城中漫游任务列表未稳定',same=same_tasks)
         if not 0<=page.score<100 or (score is not None and page.score!=score):return ''
         score=page.score
         for k,n in page.entries:
@@ -263,6 +289,7 @@ def use_food(route):
 def run_coffee(route):
     """Run on the daily thread and share its stop event and game window."""
     from affairs import Affairs,CafeBot,Plan,screen_name,gray720,click720,ACTIVITY_CAP
+    from affairs import CafePeakUnavailable,peak_blocked_menu
     from coffee import Bridge,CONFIG,core
     cfg=core.load_config(CONFIG)
     route.cam.close()
@@ -280,6 +307,17 @@ def run_coffee(route):
         task.ledger=resource_ledger(route)
         try:
             route.note(task.run())
+        except CafePeakUnavailable as exc:
+            if task.spent or task.done:raise
+            route.book.coffee_skipped=True
+            route.note(f'城中漫游 · {exc}，跳过本轮咖啡，未消耗空闲行程')
+            # Only the optional daily detour may leave a known menu automatically.
+            def still_menu():
+                g=gray720(bridge.grab())
+                return screen_name(g)=='peak' or peak_blocked_menu(g)
+            if not still_menu():raise
+            click720(bridge,1230,42,entry_check=still_menu)
+            return 0
         finally:
             if 10<=task.spent<=ACTIVITY_CAP:
                 route.book.leisure=task.spent

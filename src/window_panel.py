@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QFrame,QHBoxLayout,QButtonGroup,QFileDialog,QMessa
 from qfluentwidgets import FluentIcon as Icon,RadioButton
 from panel_kit import Button,label,caption,layout,scroll,rule,toggle,colors,stylesheet
 from screen import CAPTURE_HEALTH,Capture
-from diagnostics import build_diagnostics
+from diagnostics import build_diagnostics,with_child_capture
 from update_ui import VERSION
 import i18n
 
@@ -236,7 +236,7 @@ class WindowPanel(QFrame):
         }
         try:
             path=build_diagnostics(dest,logs_dir=self.logs,cfg=w.cfg,events=rows,
-                                   state=state,health=CAPTURE_HEALTH.snapshot(),
+                                   state=state,health=with_child_capture(self.p,CAPTURE_HEALTH.snapshot()),
                                    replay=w.journal.snapshot())
             QMessageBox.information(self.p,i18n.t('诊断包'),i18n.t('诊断包已保存：\n{path}\n\n默认不含截图；日志和配置中的本机路径已过滤。',path=path))
         except Exception as exc:

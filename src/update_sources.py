@@ -6,6 +6,7 @@ the existing PyAppify applier, without changing the user's saved source.
 """
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import re
 import shutil
@@ -15,6 +16,7 @@ from urllib.parse import urlencode, quote, urlsplit
 import zipfile
 
 import pyappify
+import update_proxy
 from pyappify import package_update as pu, package_apply
 
 _download_lock = threading.Lock()
@@ -95,6 +97,11 @@ def mirror_query(source, current, cdk, timeout):
 
 def versions(preview, timeout, cancel, source=None):
     source = source or selected()
+    with nullcontext() if source == "mirrorchyan" else update_proxy.github_requests():
+        return _versions(preview,timeout,cancel,source)
+
+
+def _versions(preview, timeout, cancel, source):
     if source == "mirrorchyan":
         try:
             _, package, entry = source_config(source)
@@ -123,13 +130,14 @@ def download(version, timeout, cancel, source=None):
     try:
         if cancel.is_set():
             raise InterruptedError
-        return _download(version, timeout, cancel, source)
+        source = source or selected()
+        with nullcontext() if source == "mirrorchyan" else update_proxy.github_requests():
+            return _download(version, timeout, cancel, source)
     finally:
         _download_lock.release()
 
 
 def _download(version, timeout, cancel, source):
-    source = source or selected()
     if source not in ("mirrorchyan","github"):
         return pu.update_to_version(version, timeout=timeout, exit_event=cancel, start=False)
     try:

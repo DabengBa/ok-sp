@@ -32,7 +32,7 @@ class ServerDialog(QDialog):
         self.setFixedWidth(490)
         body=layout(self,margins=(22,20,22,18),gap=13)
         body.addWidget(label('游戏区服与刷新时间',19,True))
-        body.addWidget(caption('每个子会话单独保存。区服名用于区分本地记录，游戏内仍需手动选服。国际服请使用简体中文。'))
+        body.addWidget(caption('每个子会话单独保存。区服名用于区分本地记录，游戏内仍需手动选服。助手语言不改变游戏语言。英文游戏界面仅支持部分场景。'))
 
         def row(title,widget):
             line=QHBoxLayout()
@@ -52,7 +52,7 @@ class ServerDialog(QDialog):
         self.uid=row('日常绑定 UID（可选）',LineEdit())
         i18n.bind_attr(self.uid,'setPlaceholderText','留空不绑定')
         self.uid.setText(profile.uid)
-        body.addWidget(caption('绑定后，日常接管和月卡领取前会核对 UID。国际服或已绑定 UID 时停用手机号轮换。'))
+        body.addWidget(caption('绑定后，日常接管和月卡领取前会核对 UID。国际服或已绑定 UID 时，助手不会自动点击「一键登录」或轮换手机号。'))
         self.zone=row('服务器时区',ComboBox())
         self.offsets=[None,*range(-720,841,15)]
         i18n.bind_combo(self.zone,[('跟随电脑' if offset is None else zone_name(offset),offset) for offset in self.offsets])

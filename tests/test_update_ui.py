@@ -23,6 +23,33 @@ def spin(until, seconds=5):
 
 
 class UpdatesTest(unittest.TestCase):
+    def test_manual_github_proxy_survives_reopening_without_changing_source_or_key(self):
+        from pyappify import package_update as pu
+        info=dict(sources=['github','mirrorchyan'],chosen=True,selected='github',has_mirrorchyan_cdk=True)
+        with TemporaryDirectory() as folder, patch.object(pu,'get_update_sources',return_value=info), \
+             patch.object(pu,'find_app_dir',return_value=folder), \
+             patch.object(pu,'set_update_source') as source, patch.object(pu,'set_mirrorchyan_cdk') as key, \
+             patch.object(ui.QMessageBox,'warning') as warning:
+            dlg=ui.PackageSettings(self.panel)
+            self.assertTrue(dlg.proxy_address.isHidden())
+            dlg.proxy_mode.setCurrentIndex(dlg.proxy_mode.findData('manual'))
+            self.assertFalse(dlg.proxy_address.isHidden())
+            dlg.proxy_address.setText('http://test:pass@127.0.0.1:7890')
+            dlg.accept()
+            warning.assert_called_once()
+            self.assertNotIn('pass@',str(warning.call_args))
+            self.assertFalse((Path(folder)/ui.update_proxy.FILE).exists())
+            dlg.proxy_address.setText('http://127.0.0.1:7890')
+            dlg.accept()
+            self.assertEqual(dlg.result(),ui.QDialog.DialogCode.Accepted.value)
+            reopened=ui.PackageSettings(self.panel)
+            self.assertEqual(reopened.proxy_mode.currentData(),'manual')
+            self.assertEqual(reopened.proxy_address.text(),'http://127.0.0.1:7890')
+            self.assertEqual(reopened.source.currentData(),'github')
+            self.assertEqual(reopened.key.text(),'')
+            source.assert_not_called()
+            key.assert_not_called()
+
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])

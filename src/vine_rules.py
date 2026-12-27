@@ -34,6 +34,7 @@ class Rules:
     upgrades:int=0
     last_play:bool=False
     unscored:int=0  # confirmed non-scoring cards since buying 孤行之冠
+    moon_feather:bool=False
 
     def score(self,name,hand,slots=(),*,extras=0):
         chips,mult=self.levels.get(name,BASE[name])
@@ -93,8 +94,12 @@ class Rules:
             if effect=='crown' and name in ('三方','三二互证','四家族'):chips+=80
             elif effect=='chain' and name in ('连环','族中秘闻'):chips+=60
             elif effect=='blood' and name in ('同族','族中秘闻'):chips+=60
-            elif effect=='gold_moon':mult+=10
-            elif effect=='flush_mult' and name in ('同族','族中秘闻'):mult+=10
+            elif effect=='flush_mult' and (
+                    name in ('同族','族中秘闻') or
+                    # Repeated faces are possible after suit conversion. The
+                    # page still calls this 三二互证, with a separate flush bonus.
+                    name=='三二互证' and len(hand)==5 and len({c[1] for c in hand})==1):
+                mult+=10
             elif effect=='pair_mult' and name in ('成对','双发','三方','三二互证','四家族'):mult+=8
             elif effect=='two_pair_mult' and name in ('双发','三二互证'):mult+=10
             elif effect=='spare' and self.discards>=2:mult+=15
@@ -154,6 +159,22 @@ def pattern(hand,alliance=False):
 RUNS=tuple(RANKS[i:i+5] for i in range(9))+('A2345',)
 DECK=tuple(rank+suit for rank in RANKS for suit in SUITS)
 FACE_CARDS=frozenset(c for c in DECK if c[0] in 'JQK')
+
+
+def _unseen(cards,seen,moon_feather=False):
+    if not moon_feather:return [c for c in DECK if c not in cards and c not in seen]
+    # Seen includes the current hand. A suit conversion may leave three
+    # identical faces, so the default 2+2 split is only an estimate. Never
+    # sample more copies than the four cards of that rank can still provide.
+    known=Counter(seen)|Counter(cards)
+    remaining=[]
+    for rank in RANKS:
+        left=4-known[rank+'Y']-known[rank+'G']
+        for suit in 'YG':
+            face=rank+suit
+            copies=max(0,min(left,2-known[face]))
+            remaining.extend([face]*copies)
+    return remaining
 
 
 def _groups(cards,alliance=False):
@@ -278,7 +299,7 @@ def _discard_options(cards,moves):
 def _redraw(cards,rules,moves,needed,plays,discards,seen=()):
     # A reference deck, not a prediction of the actual draw order. Use the same
     # balanced sample for every hold. Each unseen face appears once per draw slot.
-    deck=[c for c in DECK if c not in cards and c not in seen]
+    deck=_unseen(cards,seen,rules.moon_feather)
     if not deck:return moves[0]
     Random(0).shuffle(deck)
     ring=deck+deck[:4]
@@ -332,6 +353,7 @@ def transmute(cards,rules,needed,suit):
 def draw_for_seal(cards,rules,needed,suit,seen=()):
     """Keep three suited faces and a kicker if several ranks can finish next draw."""
     after=replace(rules,discards=rules.discards-1)
+    available={card[0] for card in _unseen(cards,seen,rules.moon_feather)}
     candidates=[]
     for keep in combinations(range(len(cards)),4):
         suited=sum(cards[i][1]==suit for i in keep)
@@ -342,7 +364,7 @@ def draw_for_seal(cards,rules,needed,suit,seen=()):
         scores=[]
         for rank in RANKS:
             if rank+suit in hand:continue
-            if all(rank+s in cards or rank+s in seen for s in SUITS):continue
+            if rank not in available:continue
             final=hand+[rank+suit]
             score=after.score(pattern(final),final,keep+(-1,))
             if score>=needed:scores.append(score)
@@ -359,7 +381,7 @@ def _flush_draws(cards,rules,seen):
     groups={}
     for i,c in enumerate(cards):
         groups.setdefault(_family(c,alliance),[]).append(i)
-    unseen=Counter(_family(c,alliance) for c in DECK if c not in seen and c not in cards)
+    unseen=Counter(_family(c,alliance) for c in _unseen(cards,seen,rules.moon_feather))
     draws=[]
     for suit,ids in groups.items():
         if not 3<=len(ids)<5 or unseen[suit]<5-len(ids):continue
@@ -371,8 +393,8 @@ def _flush_draws(cards,rules,seen):
             for n,_,_,suit,drop in sorted(draws,reverse=True)]
 
 
-def _samples(cards,seen,count=24):
-    deck=[c for c in DECK if c not in cards and c not in seen]
+def _samples(cards,seen,count=24,*,moon_feather=False):
+    deck=_unseen(cards,seen,moon_feather)
     # Cover each possible first card evenly without repeating the same
     # adjacent cards in every draw. Every candidate sees these same decks.
     rng=Random(0)
@@ -380,8 +402,8 @@ def _samples(cards,seen,count=24):
     samples=[]
     while len(samples)<count:
         rng.shuffle(deck)
-        for first in deck[:count-len(samples)]:
-            rest=[c for c in deck if c!=first]
+        for idx,first in enumerate(deck[:count-len(samples)]):
+            rest=deck[:idx]+deck[idx+1:]
             rng.shuffle(rest)
             samples.append((first,*rest))
     return samples
@@ -615,10 +637,10 @@ def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_di
 def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,deadline=None,
               save_clues=False,highscore=False,margin=None,progress=None):
     """Compare actions on identical unseen decks. Only the first action is real."""
-    deck=[c for c in DECK if c not in cards and c not in seen]
+    deck=_unseen(cards,seen,rules.moon_feather)
     if len(deck)<5:
         return _redraw(cards,rules,moves,needed,plays,discards,seen) if plays==1 and discards else moves[0]
-    samples=_samples(cards,seen,192 if highscore else 48 if full else 24)
+    samples=_samples(cards,seen,192 if highscore else 48 if full else 24,moon_feather=rules.moon_feather)
     if highscore and margin is None:margin=needed+(needed+4)//5
     if not samples:return moves[0]
     options=[] if plays==1 else [moves[0]]
@@ -732,7 +754,7 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy,save_clues=Fals
         if discards==1 and top.score*plays>=needed:
             return replace(top,reason='保留弃牌次数，先拿分')
         if (discards and draws and top.name in ('族中秘闻','四家族','三二互证','同族','连环')
-                and top.score*plays>=needed):
+                and (top.score*plays>=needed or top.name in ('族中秘闻','同族'))):
             return replace(top,reason='已有成型高分牌，先拿分')
         if discards and draws and (strategy=='flush' or len(draws[0].picks)==len(cards)-4
                       or top.name=='散证' or top.score<=180):
@@ -743,6 +765,28 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy,save_clues=Fals
             '族中秘闻','四家族','三二互证','同族','连环'):return draws[0]
     return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
                      full=True)
+
+
+def _redraw_dominated(rules,current,needed,stamps):
+    """Only skip a final draw when even an optimistic replacement cannot help."""
+    if rules.discards!=2 or 'spare' not in rules.informants:return False
+    # Restrict the bound to effects monotone in card points and suit count.
+    # If any unknown bonus or conversion may change the result, keep drawing.
+    supported={'spare','saving','rapport','heir',*SUIT_BONUS.values()}
+    if set(rules.informants)-supported or rules.marks or set(stamps)-{'quill'}:return False
+    after=replace(rules,discards=1)
+    stamped=replace(after,marks={0:'quill',1:'quill'}) if 'quill' in stamps else None
+    # Even allow an impossible hand of all aces, all in a bonus suit. One
+    # more discard can only lower the 节俭 bonus and cannot restore 穷途之冠.
+    suit=next((s for s,effect in SUIT_BONUS.items() if effect in rules.informants),'Y')
+    sizes={'散证':1,'成对':2,'三方':3,'双发':4,'四家族':4}
+    for name in BASE:
+        n=sizes.get(name,5)
+        hand=['A'+suit]*n
+        if after.score(name,hand)>current:return False
+        # The planner can spend a seal only on an immediate winning play.
+        if stamped and n>=2 and stamped.score(name,hand,tuple(range(n)))>=needed:return False
+    return True
 
 
 def growth_choice(cards,rules):
@@ -871,6 +915,9 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
     finish=_finish(moves,needed,horizon,last_stand=plays==2 and 'last_stand' in rules.informants)
     if finish:return '',finish
     if not discards and (strategy=='classic' or plays==1):return '',play
+    if (strategy!='classic' and plays==1 and discards==rules.discards
+            and _redraw_dominated(rules,play.score,needed,stamps)):
+        return '',replace(play,reason='弃牌会失去加成，补牌估分上限不及当前手牌')
     # Preserve a viable conversion draw before spending one of its suited cards.
     if play.score*2<needed and (strategy=='classic' or plays==1 or discards>1):
         for item,suit in (('rose','R'),('moon','Y')):

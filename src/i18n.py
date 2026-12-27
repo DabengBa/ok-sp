@@ -126,6 +126,16 @@ def translate_event(text: str) -> str:
     exact = _strings.get(text)
     if exact is not None:
         return exact
+    # Worker adds the capture method and viewport around an otherwise
+    # translatable event. Keep the method, dimensions and OCR target intact.
+    status = re.fullmatch(r'(后台|前台)(运行|仅识别) · ([^·\n]+) · (.+) / (\d+ × \d+)(?: · (已去黑边|上下适配|左右适配))?', text)
+    if status:
+        mode, state, method, event, size, fit = status.groups()
+        suffix = ' · ' + t(fit) if fit else ''
+        return f'{t(mode)} · {t(state)} · {method} · {translate_event(event)} / {size}{suffix}'
+    move = re.fullmatch(r'(.+) · (\d+) 米 · (前进|靠近|向左|向右|后退|左转|右转)', text)
+    if move:
+        return f'{move[1]} · {move[2]} m · {t(move[3])}'
     for pattern, replacement in _patterns:
         if pattern.search(text):
             try:

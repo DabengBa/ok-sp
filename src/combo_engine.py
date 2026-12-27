@@ -14,6 +14,7 @@ from typing import NamedTuple
 DEFAULT_DROP = 15.
 MAX_STEPS = 256
 MAX_DEPTH = 4
+MAX_SCRIPT = 400
 
 
 class Cmd(NamedTuple):
@@ -91,7 +92,7 @@ def _name(node,what):
 
 
 def _script_key(node):
-    key=_name(node,'keydown')
+    key=str(node.value) if isinstance(node,ast.Constant) and type(node.value) is int else _name(node,'keydown')
     if key not in SCRIPT_KEYS:
         raise _Fail(f'不支持的按键 {key}，可用：'+'、'.join(SCRIPT_KEYS))
     return key
@@ -140,6 +141,8 @@ def _call(node,depth):
     cmd=BY_NAME.get(name)
     if cmd is None:raise _Fail(f'未知指令 {name}')
     if depth>=MAX_DEPTH:raise _Fail('if_ 嵌套过深')
+    if name in MAX_ARG and name not in ('spend','until','walk','slot') and len(args)>1:
+        raise _Fail(f'{name} 最多接受一个秒数参数')
     if name in ('if_','until'):
         if not args:raise _Fail(f'{name} 需要一个条件')
         condition=_call(args[0],depth+1)
@@ -151,10 +154,11 @@ def _call(node,depth):
         if not branch:raise _Fail(f'{name} 至少需要一个目标指令')
         # A bare condition is not a command. It must sit in the condition slot.
         for step in branch:
-            if step[0] in ('spend','slot'):
+            if step[0] in ('spend','slot','level'):
                 raise _Fail(f'{step[0]} 只能作为条件，不能当指令')
         if name=='until':
             # Repeating a switch or a wait would never end; only keys repeat.
+            if len(branch)!=1:raise _Fail('until 只接受一个重复指令')
             if any(s[0] not in ('key','attack','hold','tap') for s in branch):
                 raise _Fail('until 里只能放 E、Q、attack、holdE 或 l_click')
             return ('until',condition,branch)
@@ -172,6 +176,7 @@ def _call(node,depth):
         return ('switch',_slot(args[0]))
     if name=='spend':
         window=_seconds(args[0] if args else None,name,2.)
+        if not window:raise _Fail('spend 的窗口必须大于 0')
         drop=DEFAULT_DROP
         if len(args)>1:
             drop=_num(args[1],'spend')
@@ -224,11 +229,17 @@ def _syntax(error):
     return f'第 {line} 行：{text}'
 
 
-def compile_combo(text):
+def compile_combo(text,*,rid=None):
     """Return ``(steps, error)``. Never raises and never sends input."""
-    if not isinstance(text,str) or not text.strip():return [],None
+    if not isinstance(text,str):return [],'出招表必须是文本'
+    text=text.strip()
+    if not text:return [],None
+    if len(text)>MAX_SCRIPT:return [],f'出招表不能超过 {MAX_SCRIPT} 个字符'
     try:tree=ast.parse(text)
     except SyntaxError as error:return [],_syntax(error)
+    except (ValueError,OverflowError,RecursionError):return [],'出招表无法解析'
+    if sum(isinstance(n,(ast.Name,ast.Constant)) for n in ast.walk(tree))>MAX_STEPS:
+        return [],'指令过多'
     steps=[]
     try:
         for stmt in tree.body:
@@ -239,7 +250,22 @@ def compile_combo(text):
             for node in nodes:
                 steps.append(_call(node,0))
                 if len(steps)>MAX_STEPS:raise _Fail('指令过多')
+        if rid is not None:
+            from combat_resources import slot_names
+            available=slot_names(rid)
+            def check(block):
+                for step in block:
+                    if step[0] not in ('if','until'):continue
+                    condition=step[1]
+                    if condition[0] in ('slot','spend'):
+                        name=condition[-1]
+                        if not available:raise _Fail('该角色尚无已校准的资源槽')
+                        if name and name not in available:
+                            raise _Fail('该角色可用资源槽为 '+'、'.join(available))
+                    check(step[2])
+            check(steps)
     except _Fail as error:return [],str(error)
+    except (OverflowError,ValueError):return [],'数字参数超出范围'
     except RecursionError:return [],'if_ 嵌套过深'
     return steps,None
 

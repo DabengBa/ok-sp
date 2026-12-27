@@ -18,6 +18,39 @@ def draw(*keys):
 
 
 class EstateTest(unittest.TestCase):
+    def test_wide_assist_requires_aligned_page_counter_and_own_button(self):
+        def overview(counter='estate_free',button='estate_offer'):
+            image=draw()
+            image[96:122,48:79]=180
+            for key,x,y,scale in (('estate_title',77,47,1.09),('estate_tab',95,100,1.09),
+                                  ('home',1151,27,1.09),(counter,1117,98,1.12),(button,1094,221,1.12)):
+                t=cv2.resize(dv.T[key],None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC)
+                image[y:y+t.shape[0],x:x+t.shape[1]]=t[:,:,None]
+            return image
+        image=overview()
+        self.assertEqual(dv.navigation(image),'estate_list')
+        reader=Mock()
+        empty=[('协助上限：0/1',1169,111)]
+        offer=[('协助',1116,236)]
+        reader.words.side_effect=[empty,offer,[]]
+        self.assertEqual(dv.estate_action(image,reader),('offer',1116,235))
+        self.assertIsNone(dv.estate_action(image,reader,started=True))
+        for counter,buttons,bottom in (
+                ([],offer,[]),([('协助上限：1/1',1169,111)],offer,[]),
+                (empty,[('领取',1116,236)],[]),(empty,[('协助',1131,214)],[]),
+                (empty,offer*2,[]),(empty,offer,[('一键协助',611,572)]),
+                (empty,[('召回',1116,236)],[]),(empty,offer,[('支付',641,621)])):
+            reader.words.side_effect=[counter,buttons,bottom]
+            self.assertIsNone(dv.estate_action(image,reader))
+        reader.words.reset_mock()
+        self.assertEqual(dv.estate_action(overview('estate_full'),reader),('manual',0,0))
+        self.assertEqual(dv.estate_action(overview('estate_full','estate_recall'),reader),('busy',0,0))
+        for left,top,right,bottom in ((69,40,169,80),(86,89,154,137),(1142,18,1200,77),(48,96,79,122)):
+            broken=image.copy()
+            broken[top:bottom,left:right]=0
+            self.assertIsNone(dv.estate_action(broken,reader))
+        reader.words.assert_not_called()
+
     def test_opt_in_and_order(self):
         self.assertFalse(dv.Plan().estate)
         plan=dv.Plan(launch=False,estate=True,rewards=False)
@@ -151,6 +184,73 @@ class EstateTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):Route.estate(r,'estate_list')
         r.send.assert_called_once()
         self.assertEqual(r.free,0)
+
+    def test_plain_offer_with_scaled_slot_counter(self):
+        a=draw('estate_title','estate_tab','home','estate_offer')
+        a[87:111,44:72]=200
+        self.assertFalse(dv.has(dv.gray(a),'estate_free',.92))
+        reader=Mock()
+        for counter in ('协助上限：0/1','协助上限: 0 / 1'):
+            reader.words.side_effect=[[],[('协助',1131,213)],[(counter,1179,100)]]
+            self.assertEqual(dv.estate_action(a,reader),('offer',1131,214))
+        self.assertIsNone(dv.estate_choice([('协助',1131,213)]))
+        self.assertIsNone(dv.estate_choice([('协助',109,100)]))
+
+    def test_assist_split_counter_must_be_unique_aligned_and_uncontradicted(self):
+        a=draw('estate_title','estate_tab','home','estate_offer','estate_free')
+        a[87:111,44:72]=200
+        reader=Mock()
+        split=[('0/1',1215,101),('协助上限：',1151,100)]
+        for counter,ok in ((split,True),([('1/1',1215,101),split[1]],False),
+                           ([('协助上限：0/1',1179,152)],False),
+                           ([('0/1',1215,114),split[1]],False),(split+split,False)):
+            reader.words.side_effect=[[],[('协助',1131,213)],counter]
+            self.assertEqual(dv.estate_action(a,reader),('offer',1131,214) if ok else None)
+        for left,right in (('召','回'),('消','耗'),('付','费'),('确','认')):
+            reader.words.side_effect=[[(left,600,582),(right,629,582)],[('协助',1131,213)],split]
+            self.assertEqual(dv.estate_action(a,reader),('manual',0,0))
+        full=draw('estate_title','estate_tab','home','estate_offer','estate_full')
+        full[87:111,44:72]=200
+        reader.words.side_effect=[[],[('协助',1131,213)],split]
+        self.assertIsNone(dv.estate_action(full,reader))
+
+    def test_offer_rechecked_before_dispatch_never_turns_into_recall(self):
+        from daily_roam import ReviewRequired
+        for fresh in [('busy',0,0),('collect',1130,212),None,('offer',1131,214)]:
+            r=Mock(free=0,epoch=1)
+            r.stable.side_effect=[('offer',1131,214),RuntimeError('stop after roster')]
+            with patch.object(dv,'estate_action',return_value=fresh):
+                if fresh==('offer',1131,214):
+                    with self.assertRaisesRegex(RuntimeError,'stop after roster'):Route.estate(r,'estate_team')
+                    r.send.assert_called_once_with('click',(1131,214),.38)
+                else:
+                    with self.assertRaises(ReviewRequired):Route.estate(r,'estate_team')
+                    r.send.assert_not_called()
+            self.assertEqual(r.free,0)
+
+    def test_plain_offer_does_not_bypass_verification(self):
+        a=draw('estate_title','estate_tab','home','estate_offer')
+        a[87:111,44:72]=200
+        reader=Mock()
+        button=('协助',1131,213)
+        limit=('协助上限：0/1',1179,100)
+        for row,cap in (([('协助',109,100)],[limit]),([button,button],[limit]),
+                        ([button],[]),([button],[('协助上限：1/1',1179,100)]),
+                        ([button],[('协助上限：0/10',1179,100)]),
+                        ([button],[limit,('消耗',1100,100)])):
+            reader.words.side_effect=[[],row,cap]
+            self.assertIsNone(dv.estate_action(a,reader))
+        for kwargs in ({'started':True},{'income_pending':True}):
+            reader.words.side_effect=[[],[button],[limit]]
+            self.assertIsNone(dv.estate_action(a,reader,**kwargs))
+        for label,op in (('召回','busy'),('消耗','manual')):
+            reader.words.side_effect=[[(label,1075,605)],[button],[limit]]
+            self.assertEqual(dv.estate_action(a,reader),(op,0,0))
+        for frame in (a.copy(),draw('estate_title','estate_tab','home')):
+            frame[87:111,44:72]=200
+            if dv.has(dv.gray(frame),'estate_offer',.79):frame[202:227,1068:1100]=200
+            reader.words.side_effect=[[],[button],[limit]]
+            self.assertIsNone(dv.estate_action(frame,reader))
 
     def test_income_falls_back_to_ocr_when_template_misses(self):
         city=draw('estate_city','estate_icon','home')

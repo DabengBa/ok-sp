@@ -1,4 +1,5 @@
 """Offline checks for the opt-in daily coffee shortcut. No Windows input."""
+from itertools import count
 from unittest import TestCase
 from unittest.mock import Mock,patch
 
@@ -101,11 +102,25 @@ class CoffeeQuick(TestCase):
         def words(img,x,y,r,b,threshold=.83,scale=1.):
             if (x,y,r,b)==(24,20,211,110):return [('暂停中',117,64)]
             if (x,y,r,b)==(79,566,226,681):
-                return [('维续制作' if scale==2 else '继续制作',127,597),
-                        ('退出经营',127,657)]
+                # A correct read at another scale would mask a broken
+                # fuzzy matcher. Keep the misread on every scale.
+                return [('维续制作',127,597),('退出经营',127,657)]
             return []
         self.v.words.side_effect=words
         self.assertEqual(coffee_pause_exit(self.v,self.frame),(127,657))
+
+    def test_pause_retries_an_unreadable_button_row(self):
+        tried=[]
+        def words(img,x,y,r,b,threshold=.83,scale=1.):
+            if (x,y,r,b)==(24,20,211,110):return [('暂停中',117,64)]
+            if (x,y,r,b)==(79,566,226,681):
+                tried.append(scale)
+                if len(set(tried))>1:
+                    return [('继续制作',127,597),('退出经营',127,657)]
+            return []
+        self.v.words.side_effect=words
+        self.assertEqual(coffee_pause_exit(self.v,self.frame),(127,657))
+        self.assertGreater(len(set(tried)),1)
 
     def test_changed_revenue_never_opens_menu(self):
         self.v.words.return_value=[('600',1219,40)]
@@ -147,3 +162,36 @@ class CoffeeQuick(TestCase):
             modal[1]=(text,636,352)
             self.v.words.return_value=modal
             self.assertIsNone(coffee_end_confirm(self.v,self.frame))
+
+    def test_delayed_confirmation_rescans_without_reopening_pause_or_exit(self):
+        from screen import StaleFrame
+        self.b.background=True
+        self.v.words.return_value=[('666',1220,40)]
+        self.b.grab.side_effect=[self.frame,self.frame,self.frame,StaleFrame()]+[scene()]*12
+        delays=[]
+        def wait(delay):
+            if delay>=3:delays.append(delay)
+            return delay==8
+        self.b.stop.wait.side_effect=wait
+        with patch('affairs.time.monotonic',side_effect=count(0,1)), \
+             patch('affairs.coffee_pause_exit',side_effect=lambda _,frame:(127,657) if frame is self.frame else None), \
+             patch('affairs.coffee_end_confirm',side_effect=lambda *_:(755,425) if len(delays)>=2 else None):
+            self.task.end_service(666)
+        self.assertEqual(delays,[3,5])
+        self.b.interact.assert_called_once_with('menu')
+        self.assertEqual([c.args[0] for c in self.b.click.call_args_list],[(127,657),(755,425)])
+
+    def test_manually_resumed_brewing_cancels_quick_exit(self):
+        self.v.words.return_value=[('666',1220,40)]
+        with patch('affairs.time.monotonic',side_effect=count(0,1)):
+            with self.assertRaisesRegex(core.AbortRequested,'取消'):
+                self.task.end_service(666)
+        self.b.interact.assert_called_once_with('menu')
+        self.b.click.assert_not_called()
+
+    def test_f8_during_pause_denies_later_quick_exit(self):
+        self.b.stop.wait.side_effect=lambda delay:delay==3
+        with patch('affairs.time.monotonic',side_effect=count(0,1)):
+            with self.assertRaises(core.AbortRequested):
+                self.task.quick_click(lambda *_:None,'退出经营')
+        self.b.click.assert_not_called()

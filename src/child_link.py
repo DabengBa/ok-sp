@@ -11,6 +11,23 @@ TASKS=('trigger','daily','coffee','vine','advice','hotel','queue','resume','comm
 LIMIT=65536
 
 
+def capture_counters(snapshot):
+    """Only anonymous counters cross the desktop boundary, in either direction."""
+    if not isinstance(snapshot,dict):return {}
+    def counters(source,keys):
+        if not isinstance(source,dict):return {}
+        return {k:source[k] for k in keys if type(source.get(k)) is int and 0<=source[k]<=2**53-1}
+    result=counters(snapshot,('frames','changed_frames','static_frames','opens','reconnects'))
+    if 'frames' not in result:return {}
+    modes=('WGC','WGC HDR','窗口 RenderFull')
+    result['window']=counters(snapshot.get('window'),('width','height','dpi'))
+    result['rejected']=counters(snapshot.get('rejected'),('stale','black','no_frame','invalid_size'))
+    result['failures']=counters(snapshot.get('failures'),modes)
+    for name in ('backend','preferred'):
+        if snapshot.get(name) in modes:result[name]=snapshot[name]
+    return result
+
+
 def pipe_name(run):
     if not re.fullmatch('[0-9a-f]{32}',run):raise ValueError('无效的任务标识')
     return 'OK-SP-local-'+run

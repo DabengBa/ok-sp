@@ -9,20 +9,41 @@ from silver_match import portrait_hint
 # Active portrait expands and gains a light rim. The inactive portraits
 # retain their number badges. Slot order is top, left, bottom, right.
 CENTERS=((130,534),(78,606),(149,659),(196,589))
+_BADGES=((-7,18),(-7,18),(-9,15),(-7,17))
 _Y,_X=np.nonzero(abs(np.hypot(*np.ogrid[-27:28,-27:28])-25)<1.8)
 _Y-=27
 _X-=27
 
 
 def active_slot(frame):
+    if not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8:
+        return None
     # The expanded portrait drifts slightly toward the hub. Dark scenes
     # can dim its white border while the other three rims stay dark.
-    scores=[max((frame[y+dy+_Y,x+dx+_X].min(axis=1)>130).mean()
-                for dx,dy in ((0,0),offset))
-            for (x,y),offset in zip(CENTERS,((0,1),(1,1),(2,-2),(-1,0)))]
+    rims=[tuple(frame[y+dy+_Y,x+dx+_X].min(axis=1) for dx,dy in ((0,0),offset))
+          for (x,y),offset in zip(CENTERS,((0,1),(1,1),(2,-2),(-1,0)))]
+    scores=[max((rim>130).mean() for rim in pair) for pair in rims]
     first,second=sorted(scores,reverse=True)[:2]
     if first>=.42 and first-second>=.20:
         return scores.index(first)+1
+    # Pale stone can fill the outer band of the smaller portraits. Require
+    # the same clear winner at a brighter threshold and independent badge
+    # evidence. A missing or covered badge alone never establishes the slot.
+    if first<.75 or second<.50 or first-second<.03:return None
+    winner=scores.index(first)
+    white=[max((rim>175).mean() for rim in pair) for pair in rims]
+    if white[winner]<.55 or white[winner]-max(v for i,v in enumerate(white) if i!=winner)<.30:
+        return None
+    for i,((x,y),(dx,dy)) in enumerate(zip(CENTERS,_BADGES)):
+        badge=frame[y+dy-5:y+dy+6,x+dx-5:x+dx+6].min(axis=2)
+        dark=(badge<=60).mean()
+        if i==winner:
+            if dark>.35:return None
+        elif dark<.55 or (badge>85).mean()<.06:
+            return None
+    team=read_team(frame)
+    if team and len(team)==len(set(team))==4:
+        return winner+1
 
 
 class Rotation:
@@ -149,6 +170,8 @@ CINDERELLA=('1501','1011','1505','1502')
 
 
 def read_team(frame):
+    if not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8:
+        return None
     result=[]
     for x,y in CENTERS:
         for radius in (21,17,15):
@@ -179,57 +202,45 @@ def _icons():
     return _icon_bank()
 
 
-# The ready state of a skill button is drawn as a saturated glow ring outside
-# the icon. Measured on three captures: the ring band r=16..28 reads sat>=0.88
-# around a ready button and exactly 0.00 around a dark one, so 0.55 splits them
-# with room on both sides.
+# The HUD is translucent. A red floor or a burst can saturate the entire
+# region even when the character's skill glyph is plainly dark. Only a
+# distinct annulus can supplement an inconclusive glyph in roster mode.
 RING_BAND=(16,29)
-RING_SAT=110          # an HSV saturation this high counts as part of the glow
-RING_SHARE=.55        # this much of the band must be glowing
+RING_SAT=110
+RING_SHARE=.72
 
 
 def _ring_ready(frame,x,y):
-    """Whether the glow ring around a skill button is lit.
-
-    This reads the band just outside the icon, which the switch animation does
-    not touch: the animation washes the glyph white and fades it back, while the
-    ring keeps its colour the whole time. So this stays correct during the
-    moment a new character is still settling in.
-    """
-    hsv=cv2.cvtColor(frame[y-RING_BAND[1]:y+RING_BAND[1],
-                           x-RING_BAND[1]:x+RING_BAND[1]],cv2.COLOR_BGR2HSV)
-    if hsv.size==0:return None
-    h,w=hsv.shape[:2]
-    cy,cx=h//2,w//2
-    yy,xx=np.ogrid[0:h,0:w]
-    dist=np.hypot(yy-cy,xx-cx)
-    band=(dist>=RING_BAND[0])&(dist<RING_BAND[1])
-    count=int(band.sum())
-    if count<200:return None
-    glowing=int(((hsv[...,1]>=RING_SAT)&band).sum())
-    return glowing/count>=RING_SHARE
+    patch=frame[y-37:y+38,x-37:x+38]
+    if patch.shape!=(75,75,3):return False
+    hsv=cv2.cvtColor(patch,cv2.COLOR_BGR2HSV)
+    lit=(hsv[...,1]>=RING_SAT)&(hsv[...,2]>=60)
+    share=lit[_BAND].mean()
+    return bool(share>=RING_SHARE and share-lit[_OUTER].mean()>=.30
+                and share-lit[_CENTRE].mean()>=.12
+                and all(lit[q].mean()>=.48 for q in _QUARTERS))
 
 
-def lit_skill(frame,rid,key):
-    """Whether a skill button is ready.
+_DIST=np.hypot(*np.ogrid[-37:38,-37:38])
+_BAND=(_DIST>=RING_BAND[0])&(_DIST<RING_BAND[1])
+_OUTER=(_DIST>=31)&(_DIST<=36)
+_CENTRE=_DIST<=13
+_Y_RING,_X_RING=np.ogrid[-37:38,-37:38]
+_QUARTERS=tuple(_BAND&(i*_Y_RING>0)&(j*_X_RING>0) for i in (-1,1) for j in (-1,1))
 
-    The glow ring decides. Measured on real captures, a ready button has a
-    saturated ring outside its icon while a dark one has none at all, and the
-    ring keeps its colour through the switch animation, which washes out the
-    glyph inside. The glyph test below only says the icon is drawn in white,
-    which is true for a skill that is not ready as well, so it is used only when
-    the ring cannot be read.
-    """
+
+def lit_skill(frame,rid,key,*,use_ring=False):
+    """Keep existing team rotations on the calibrated glyph reader."""
+    if key not in ('E','Q') or not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3):
+        return False
     x,y,k=(1202,589,'2') if key=='E' else (1130,651,'3')
-    ring=_ring_ready(frame,x,y)
-    if ring is not None:
-        return ring
     template=_icon(rid+k)
     if template is None:
         return False
     patch=cv2.cvtColor(frame[y-22:y+22,x-22:x+22],cv2.COLOR_BGR2GRAY)
     _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED))
-    if score<.56:return False
+    if score<.56:
+        return bool(use_ring and _ring_ready(frame,x,y))
     glyph=patch[v:v+38,u:u+38]
     return bool(np.mean(glyph[template>180]>180)>.52)
 

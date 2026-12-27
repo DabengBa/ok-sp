@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QFileDialog, QLabel, QMessageBox, QWidget
 from qfluentwidgets import ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 
-from diagnostics import VERSION, build_diagnostics
+from diagnostics import VERSION, build_diagnostics, with_child_capture
 import i18n
 from panel_kit import Button, Glyph, caption, label, layout, rule, scroll, surface
 
@@ -700,7 +700,7 @@ class DeveloperTools:
         body.addWidget(label('开发 · 诊断', 24, True))
         body.addWidget(caption(
             '汇总当前采集尺寸、DPI、权限和输入方式。导出复用原诊断包功能，'
-            '只写入脱敏后的日志、状态和环境信息，默认不包含截图。'))
+            '包含脱敏日志、输入反馈和环境信息，默认不包含截图。'))
         card = surface()
         box = layout(card, margins=(18, 15, 18, 15), gap=10)
         head = layout(None, True, gap=8)
@@ -719,13 +719,13 @@ class DeveloperTools:
         box.addLayout(row)
         self.export_button = Button('go', '导出诊断包', Icon.DOWNLOAD,
                                     self.export, 36)
-        i18n.bind_attr(self.export_button, 'setToolTip', '导出脱敏诊断包，不包含截图')
+        i18n.bind_attr(self.export_button, 'setToolTip', '默认不包含截图。启用异常战斗快照后，可能附带战斗区域图片。')
         i18n.bind_attr(self.export_button, 'setAccessibleName', '导出诊断包')
         row.addWidget(self.export_button)
         row.addStretch()
         box.addWidget(caption(
-            '导出内容由原 diagnostics.py 生成：默认不含截图，日志和配置中的'
-            '本机路径及凭据字段会过滤。'))
+            '自动战斗设置中可选「异常战斗快照」。启用后导出含最近一次异常的局部图片，'
+            '请在分享前检查。关闭此选项可清空内存中的快照。'))
         body.addWidget(card)
         self.diag_summary = self.summary_label
         self.refresh_diagnostics()
@@ -750,7 +750,7 @@ class DeveloperTools:
                 connection = _widget_text(getattr(self.panel, 'connection', None))
                 issue = i18n.translate_event(game_window_issue())
                 return i18n.t('未检测到游戏窗口 · ') + issue + (
-                    i18n.t('（主界面：{connection}）', connection=connection) if connection else '')
+                    i18n.t('（主界面：{connection}）', connection=i18n.translate_event(connection)) if connection else '')
             observed = bool(read_only(window)) if callable(read_only) else False
             return i18n.t('仅识别（权限不足）' if observed else '可交互（权限一致）')
         except Exception as exc:
@@ -893,18 +893,27 @@ class DeveloperTools:
         if not destination.lower().endswith('.zip'):
             destination += '.zip'
         try:
+            worker = getattr(self.panel,'worker',None)
+            monitor = getattr(worker,'health',None)
+            clips = getattr(worker,'clips',None)
+            cfg = self._config()
+            incident = clips.snapshot() if clips and cfg.get('combat_replay') is True else None
             path = build_diagnostics(
                 destination,
                 logs_dir=self._logs_dir(),
-                cfg=self._config(),
+                cfg=cfg,
+                combat_status=monitor.snapshot() if monitor else None,
+                incident=incident,
                 events=self._events(),
                 state=self._state(),
-                health=self._health(),
+                health=with_child_capture(self.panel,self._health()),
                 replay=self._replay(),
             )
             QMessageBox.information(
                 parent, i18n.t('诊断包'),
-                i18n.t('诊断包已保存：\n{path}\n\n默认不含截图；日志和配置中的本机路径已过滤。', path=str(path)))
+                i18n.t('诊断包已保存：\n{path}',path=path)+'\n\n'
+                +i18n.t('含战斗区域图片，分享前请检查 combat-replay 文件夹。' if incident
+                        else '不含截图。日志和配置中的本机路径已过滤。'))
             return path
         except Exception as exc:
             QMessageBox.warning(parent, i18n.t('诊断包'), i18n.t('导出失败：{error}', error=str(exc)))

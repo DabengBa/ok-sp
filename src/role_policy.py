@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from combo_engine import compile_combo
+from combo_engine import MAX_SCRIPT, compile_combo
 from config_store import atomic_write_text
 from project_paths import ASSETS
 from silver_match import ROLES
@@ -26,7 +26,6 @@ AXES='axes'
 ACTIVE='active.json'
 DEFAULT_AXIS='默认轴'
 MAX_NAME=32
-MAX_SCRIPT=400
 TEAM_NAME='自动合轴（测试）'
 # Bad characters for a Windows file name, plus control characters.
 _BAD_NAME=re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -39,7 +38,7 @@ EXAMPLES=(
     ('E, if_(spend(2), switch(1))','放 E，能量被消耗就切 1 号位'),
     ('E, until(empty, E), holdE(1.5)','连按 E 直到能量空，再长按 E'),
     ('until(empty, E)','反复按 E 直到能量为空'),
-    ('if_(full, E), attack(2)','能量满了放 E，否则长按普攻'),
+    ('if_(full, E), attack(2)','反应釜满时放 E，随后始终长按普攻'),
     ('attack(1.5), switch(3)','长按普攻 1.5 秒后切 3 号位'),
     ('E, switch(4)','放 E 后切 4 号位'),
     ('if_(Q, Q, attack(15)), if_(slot(30), E(0.5), switch(1)), attack',
@@ -69,7 +68,7 @@ def default_roles():
             for rid,role in ROLES.items()}
 
 
-def clean_script(text):
+def clean_script(text,*,rid=None):
     """Return ``(script, error)``. Empty is valid and means no script."""
     if text is None:
         return '',None
@@ -80,7 +79,7 @@ def clean_script(text):
         return '', f'出招表不能超过 {MAX_SCRIPT} 个字符'
     if not text:
         return '',None
-    return text, compile_combo(text)[1]
+    return text, compile_combo(text,rid=rid)[1]
 
 
 def clean_axis_name(text):
@@ -98,54 +97,51 @@ def clean_axis_name(text):
         return '', '轴名不能为空'
     if len(name)>MAX_NAME:
         return '', f'轴名不能超过 {MAX_NAME} 个字符'
-    if _BAD_NAME.search(name) or name in ('.','..'):
+    stem=name.partition('.')[0].rstrip().casefold()
+    if (not stem or name.endswith('.') or name.casefold().endswith('.json')
+            or name.casefold()==Path(ACTIVE).stem
+            or re.fullmatch(r'con|prn|aux|nul|clock\$|conin\$|conout\$|(?:lpt|com)[0-9¹²³]',stem)):
+        return '', '轴名为保留名称或包含无效后缀'
+    if _BAD_NAME.search(name) or any(0xd800<=ord(c)<=0xdfff for c in name):
         return '', '轴名不能包含 <>:"/\\|?* 等字符'
     return name,None
 
 
 def _clean_opener(value):
     """A starting slot from 0 to 4. Anything else means "do not switch"."""
-    try:slot=int(value)
-    except (TypeError,ValueError):return 0
-    return slot if 0<=slot<=4 else 0
+    if isinstance(value,str) and value in ('0','1','2','3','4'):value=int(value)
+    return value if type(value) is int and 0<=value<=4 else 0
 
 
 def clean_script_lenient(text):
-    """Trim a stored script without rejecting it, so the UI can show the error."""
-    if not isinstance(text,str):
-        return ''
-    return text.strip()[:MAX_SCRIPT]
+    # Never execute the first 400 characters of a damaged or oversized script.
+    return text.strip() if isinstance(text,str) else ''
 
 
-def _load_data(path):
-    """Read one axis file into ``(roles, entry, opener)`` with lenient scripts."""
-    roles=default_roles()
-    for row in roles.values():
-        row['script']=''
-    entry=''
-    opener=0
-    if path is not None and path.is_file():
-        try:
-            data=json.loads(path.read_text(encoding='utf8'))
-        except (OSError,ValueError,UnicodeError):
-            data=None
-        if isinstance(data,dict):
-            entry=clean_script_lenient(data.get('entry'))
-            opener=_clean_opener(data.get('opener'))
-            saved=data.get('roles')
-            if isinstance(saved,dict):
-                for rid,row in roles.items():
-                    item=saved.get(rid)
-                    if isinstance(item,dict):
-                        # Keep an unparsable script so the editor can show it.
-                        row['script']=clean_script_lenient(item.get('script'))
-    return roles,entry,opener
+def _read_axis(path):
+    """Return None for corrupt or unsupported files, never manufacture an empty axis."""
+    try:
+        if path.is_symlink():return None
+        data=json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError,ValueError,RecursionError):
+        return None
+    if not isinstance(data,dict) or not isinstance(data.get('roles'),dict):return None
+    if not isinstance(data.get('entry',''),str):return None
+    opener=data.get('opener',0)
+    if type(opener) not in (int,str) or str(opener) not in ('0','1','2','3','4'):return None
+    if any(not isinstance(item,dict) or not isinstance(item.get('script'),str)
+           for item in data['roles'].values()):return None
+    return data
 
 
-def _dump(roles,entry,opener,name):
-    return dict(version=3,name=name,entry=entry,opener=opener,
-                roles={rid:dict(script=row['script'])
-                       for rid,row in roles.items() if row['script']})
+def _dump(roles,entry,opener,name,original=None):
+    # Preserve unknown roles and metadata when the catalogue changes.
+    data=dict(original or {})
+    saved=dict(data.get('roles',{}))
+    for rid,row in roles.items():
+        if row['script'] or rid in saved:
+            saved[rid]=dict(saved.get(rid,{}),script=row['script'])
+    return dict(data,version=3,name=name,entry=entry,opener=opener,roles=saved)
 
 
 def _atomic_json(path,data):
@@ -153,7 +149,7 @@ def _atomic_json(path,data):
         path.parent.mkdir(parents=True,exist_ok=True)
         atomic_write_text(path,json.dumps(data,ensure_ascii=False,indent=2))
         return True
-    except (OSError,TypeError,ValueError):
+    except (OSError,TypeError,ValueError,RecursionError):
         return False
 
 
@@ -177,6 +173,7 @@ class Policies:
         # always happens.
         self._stamp=None
         self._dirty=False
+        self.issue=""
         self._migrate()
         self.load()
 
@@ -208,11 +205,18 @@ class Policies:
         target=self.axes_dir/(DEFAULT_AXIS+'.json')
         if not legacy.is_file() or target.exists():
             return
-        roles,entry,opener=_load_data(legacy)
-        if _atomic_json(target,_dump(roles,entry,opener,DEFAULT_AXIS)):
-            _atomic_json(self.active_path,dict(active=DEFAULT_AXIS))
-            try:legacy.unlink()
-            except OSError:pass
+        data=_read_axis(legacy)
+        if data is None:
+            self.issue='旧轴文件损坏，已保留原文件，请修复后重启'
+            return
+        if not _atomic_json(target,dict(data,name=DEFAULT_AXIS)):
+            self.issue='旧轴迁移失败，已保留原文件'
+            return
+        if not self.active_path.exists() and not _atomic_json(self.active_path,dict(active=DEFAULT_AXIS)):
+            self.issue='轴索引写入失败，已保留原文件'
+            return
+        try:legacy.unlink()
+        except OSError:pass
 
     def axis_names(self):
         """Configured axis names, with 默认轴 first when present."""
@@ -220,7 +224,7 @@ class Policies:
             return []
         try:
             names=[p.stem for p in self.axes_dir.glob('*.json')
-                   if p.is_file() and p.name!=ACTIVE and clean_axis_name(p.stem)[1] is None]
+                   if p.is_file() and not p.is_symlink() and clean_axis_name(p.stem)==(p.stem,None)]
         except OSError:
             return []
         names=sorted(names,key=lambda n:(n!=DEFAULT_AXIS,n))
@@ -234,10 +238,11 @@ class Policies:
             try:
                 data=json.loads(self.active_path.read_text(encoding='utf8'))
                 if isinstance(data,dict):chosen=data.get('active')
-            except (OSError,ValueError,UnicodeError):
+            except (OSError,ValueError,RecursionError):
                 pass
-        if isinstance(chosen,str) and chosen in names:
-            return chosen
+        if isinstance(chosen,str):
+            match=next((n for n in names if n.casefold()==chosen.casefold()),None)
+            if match:return match
         return names[0] if names else DEFAULT_AXIS
 
     def select(self,name):
@@ -248,11 +253,13 @@ class Policies:
             return '轴不存在'
         if self.folder is None:
             return '未配置文件目录'
+        if _read_axis(self.axes_dir/(name+'.json')) is None:
+            return '轴文件已损坏，无法切换'
         if not _atomic_json(self.active_path,dict(active=name)):
             return '写入使用中轴失败'
         # Loading the target also clears any unsaved edits from the previous
         # axis, so switching axes can never leak one axis's script into another.
-        self.load(name)
+        if not self.load(name):return '轴文件读取失败'
         return None
 
     def load(self,name=None):
@@ -264,7 +271,20 @@ class Policies:
             if error:return False
             name=cleaned
         path=self.axes_dir/(name+'.json') if self.axes_dir is not None else None
-        roles,entry,opener=_load_data(path)
+        data=None
+        if path is not None and (path.exists() or path.is_symlink()):
+            data=_read_axis(path)
+            if data is None:self.issue='轴文件损坏，已停用出招表，请修复后重读'
+        if data is None and (self.issue or name!=DEFAULT_AXIS) and self._stamp is not None:
+            self.issue='轴文件损坏或丢失，已停用出招表，请修复后重读'
+            return False
+        if data is not None:self.issue=''
+        data=data or {}
+        roles=default_roles()
+        for rid,row in roles.items():
+            row['script']=clean_script_lenient(data.get('roles',{}).get(rid,{}).get('script'))
+        entry=clean_script_lenient(data.get('entry'))
+        opener=_clean_opener(data.get('opener'))
         with self._lock:
             self.roles=roles
             self.entry=entry
@@ -272,94 +292,118 @@ class Policies:
             self.name=name
             self._stamp=self._file_stamp(path)
             self._dirty=False
-        return True
+        return not self.issue
 
     def reload_if_changed(self):
         """Pick up a hand edit. Returns True when the file was re-read."""
+        selected=self.active_name()
         stamp=self._file_stamp()
         with self._lock:
+            if not self._dirty and selected!=self.name and self.name in self.axis_names():
+                return self.load(selected)
             if stamp==self._stamp or self._dirty:
                 return False
         return self.load(self.name)
 
     def save(self,name=None):
-        path=self.axes_dir/((name or self.name)+'.json') if self.axes_dir is not None else None
-        if path is None:
-            return False
+        name,error=clean_axis_name(self.name if name is None else name)
+        if self.axes_dir is None or error:return False
+        path=self.axes_dir/(name+'.json')
         with self._lock:
-            data=_dump(self.roles,self.entry,self.opener,path.stem)
-        if not _atomic_json(path,data):
-            return False
-        with self._lock:
-            self.name=path.stem
-            # Our own write must not look like an outside edit.
+            if name!=self.name and self._exists(name):return False
+            original=_read_axis(path) if path.exists() else None
+            if (path.exists() and original is None) or path.is_symlink():return False
+            if self.issue and name==self.name:return False
+            data=_dump(self.roles,self.entry,self.opener,name,original)
+            if not _atomic_json(path,data):return False
+            if name!=self.name or not self.active_path.exists():
+                if not _atomic_json(self.active_path,dict(active=name)):return False
+            self.name=name
             self._stamp=self._file_stamp(path)
             self._dirty=False
-        return True
+            return True
+
+    def _exists(self,name):
+        return (self.axes_dir is not None and
+                ((self.axes_dir/(name+'.json')).exists() or
+                 any(n.casefold()==name.casefold() for n in self.axis_names())))
 
     def create(self,name):
         """Create a new empty axis, save it, and make it active."""
         name,error=clean_axis_name(name)
         if error:return error
-        if name in self.axis_names():
-            return '轴名已存在'
-        self.load(name)
-        if not self.save():
+        if self._exists(name):return '轴名已存在'
+        if self.axes_dir is None:return '未配置文件目录'
+        if not _atomic_json(self.axes_dir/(name+'.json'),_dump({},'',0,name)):
             return '新建轴失败'
         return self.select(name)
 
     def duplicate(self,name,source=None):
-        """Copy the current axis (or ``source``) under a new name and use it."""
         name,error=clean_axis_name(name)
         if error:return error
-        if name in self.axis_names():
-            return '轴名已存在'
-        from_name=source or self.name
-        roles,entry,opener=_load_data(
-            self.axes_dir/(from_name+'.json') if self.axes_dir is not None else None)
-        if not self.axes_dir or not _atomic_json(
-                self.axes_dir/(name+'.json'),_dump(roles,entry,opener,name)):
-            return '另存轴失败'
+        if self._exists(name):return '轴名已存在'
+        old,error=clean_axis_name(self.name if source is None else source)
+        if error:return error
+        if self.axes_dir is None:return '未配置文件目录'
+        data=_read_axis(self.axes_dir/(old+'.json'))
+        if data is None and (self.issue or old!=self.name or self.path.exists()):return '来源轴不可用'
+        if old==self.name:
+            with self._lock:
+                data=_dump(self.roles,self.entry,self.opener,name,data)
+        if not _atomic_json(self.axes_dir/(name+'.json'),dict(data,name=name)):return '另存轴失败'
         return self.select(name)
 
     def rename(self,old,new):
-        """Rename a saved axis and keep it active if it was the active one."""
         old,error=clean_axis_name(old)
         if error:return error
         new,error=clean_axis_name(new)
         if error:return error
-        if old==new:return None
         names=self.axis_names()
         if old not in names:return '轴不存在'
-        if new in names:return '轴名已存在'
+        if old==new:return None
+        if any(n!=old and n.casefold()==new.casefold() for n in names):return '轴名已存在'
         src=self.axes_dir/(old+'.json')
         dst=self.axes_dir/(new+'.json')
-        roles,entry,opener=_load_data(src)
-        was_active=self.active_name()==old
-        if not _atomic_json(dst,_dump(roles,entry,opener,new)):
-            return '重命名失败'
-        try:src.unlink()
+        data=_read_axis(src)
+        if data is None:return '来源轴不可用'
+        active=self.active_name()==old
+        # On Windows a case-only rename aliases the same file. Move once,
+        # never unlink the old spelling after writing the new one.
+        try:
+            if dst.exists() and (old.casefold()!=new.casefold() or not src.samefile(dst)):
+                return '轴名已存在'
+            src.rename(dst)
+            if not _atomic_json(dst,dict(data,name=new)):
+                dst.rename(src)
+                return '重命名失败'
+            if active and not _atomic_json(self.active_path,dict(active=new)):
+                dst.rename(src)
+                _atomic_json(src,data)
+                return '写入使用中轴失败'
         except OSError:return '重命名失败'
-        if was_active:
-            self.select(new)
-        elif self.name==old:
+        if self.name==old:
             self.name=new
             self._stamp=self._file_stamp(dst)
         return None
 
     def delete(self,name):
-        """Delete a saved axis. 默认轴 cannot be deleted."""
         name,error=clean_axis_name(name)
         if error:return error
         if name==DEFAULT_AXIS:return '默认轴不能删除'
-        path=self.axes_dir/(name+'.json') if self.axes_dir is not None else None
-        if path is None or not path.is_file():return '轴不存在'
-        try:path.unlink()
-        except OSError:return '删除失败'
+        names=self.axis_names()
+        if name not in names:return '轴不存在'
+        remaining=[n for n in names if n!=name]
+        active=self.active_name()==name
+        if active and not _atomic_json(self.active_path,dict(active=remaining[0] if remaining else DEFAULT_AXIS)):
+            return '写入使用中轴失败'
+        try:(self.axes_dir/(name+'.json')).unlink()
+        except OSError:
+            if active:_atomic_json(self.active_path,dict(active=name))
+            return '删除失败'
         if self.name==name:
+            self._stamp=None
+            self.issue=''
             self.load()
-        if self.active_name()==name and self.axis_names():
-            self.select(self.axis_names()[0])
         return None
 
     def table(self):
@@ -368,7 +412,7 @@ class Policies:
 
     def set_script(self,rid,text):
         """Validate and store one role's script. Returns an error or None."""
-        script,error=clean_script(text)
+        script,error=clean_script(text,rid=rid)
         if error:
             return error
         with self._lock:
@@ -417,6 +461,15 @@ class Policies:
             roles={rid:dict(row) for rid,row in self.roles.items()}
             entry=self.entry
             opener=self.opener
+            # Editing a draft (or a failed save) must not arm a partially
+            # typed combo. In-memory plans without a folder are intentional.
+            if self.issue or self._dirty and self.folder is not None:
+                data=None if self.issue else _read_axis(self.path)
+                saved=(data or {}).get('roles',{})
+                for rid,row in roles.items():
+                    row['script']=clean_script_lenient(saved.get(rid,{}).get('script'))
+                entry=clean_script_lenient((data or {}).get('entry'))
+                opener=_clean_opener((data or {}).get('opener'))
             name=self.name
         return dict(version=1,team='roster',roster=True,policies=roles,entry=entry,
                     opener=opener,axis=name,

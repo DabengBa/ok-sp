@@ -180,11 +180,12 @@ class AccountQueue:
             preview.append(f"…{item['uid'][-4:]}  ·  {item['name']}  ·  {title} × {plan['cycles']['repeat']}")
         return entries,preview
 
-    def schedule_snapshot(self,mode,anchor,paid,skip_coffee):
+    def schedule_snapshot(self,mode,anchor,paid,skip_coffee,skip_vine_loss=False):
         self.q.plans.available()
         entries,preview=self.snapshot()
         warning=i18n.t('各账号按各自的方案预算消费。' if paid else '不消费体力、空闲行程或补活跃物品。')
         if skip_coffee:warning+=i18n.t('会跳过未领取的咖啡奖励。')
+        if skip_vine_loss:warning+=i18n.t('交接时将放弃红藤失败奖励。')
         prompt=(f'{mode} · {anchor:%Y-%m-%d %H:%M}\n'+'\n'.join(preview)+'\n\n'+warning+
                 '\n'+i18n.t('届时将退出当前账号并保留登录记录。需要游戏已启动。确认保存？'))
         if QMessageBox.question(self.q.p,i18n.t('定时轮换账号'),prompt,QMessageBox.Yes|QMessageBox.No,
@@ -217,6 +218,7 @@ class AccountQueue:
             spend=self.cost.isChecked()
             warning=i18n.t('各账号分别按方案清体力、领奖和补活跃。' if spend else '本次不消费体力、空闲行程或补活跃物品。')
             if q.j.skip_coffee:warning+=i18n.t('交接时将跳过未领的咖啡奖励。')
+            if q.j.skip_vine_loss:warning+=i18n.t('交接时将放弃红藤失败奖励。')
             identity=screen.game_identity(screen.locate())
             if not identity:raise ValueError('请先启动游戏并确认目标窗口')
             if QMessageBox.question(q.p,i18n.t('开始多账号轮换'),'\n'.join(preview)+'\n\n'+warning+

@@ -16,6 +16,91 @@ SAVED=[('138****0000',530,325),('一键登录',640,454),('登录其他账号',64
 
 
 class TestEntry(unittest.TestCase):
+    def test_launcher_and_login_receipts_veto_sensitive_actions_outside_the_button(self):
+        reader=Mock()
+        img=np.zeros((720,1280,3),np.uint8)
+        monthly=[('剩余天数：20天',630,190),('点击领取',640,560)]
+        after=[monthly[0],('点击空白区域关闭',640,560)]
+        reward=[(entry.CONTINUE,640,575)]
+        news=[('版本更新公告',120,110),('签到活动',173,295),('领取奖励',220,364),('官方社区',90,670)]
+        for button in (LAUNCH,[('Start Game',1100,575)]):
+            self.assertEqual(classify(button+news,True),Cue('start',(1100,575)))
+            reader.words.side_effect=[news,button]
+            self.assertEqual(entry.recognize(img,True,reader),Cue('start',(1100,575)))
+        for label,kind in ((monthly,'monthly'),(after,'monthly_close'),(reward,'reward')):
+            prizes=[('月卡奖励',613,250),('获得道具',670,275),('体力',722,315),('精力',755,366)]
+            self.assertEqual(classify(label+prizes).kind,kind)
+        for warning in ('购买','付款10','扣款','消费30','支付','使用精力30','订购','是否确认',
+                        '切换大区','切换角色','選擇地區','更换服务器','验证码','Top-up',
+                        'Charge','Use Stamina','Confirm','Change Character','Switch Region'):
+            edge=[(warning,220,540)]
+            with self.subTest(warning=warning):
+                for button in (LAUNCH,[('Start Game',1100,575)]):
+                    self.assertFalse(classify(button+edge,True).point)
+                    reader.words.side_effect=[edge,button]
+                    self.assertFalse(entry.recognize(img,True,reader).point)
+                    reader.words.side_effect=[news,button+edge]
+                    self.assertFalse(entry.recognize(img,True,reader).point)
+                for label in (monthly,after,reward):
+                    self.assertFalse(classify(label+edge).point)
+        for left,right in (('付','款'),('切換','大區'),('Use','Energy'),('Top','-up'),('确','认')):
+            split=[(right,230,545),('其他',115,305),(left,180,540)]
+            self.assertFalse(classify(LAUNCH+split,True).point)
+            self.assertFalse(classify(monthly+split).point)
+            self.assertFalse(classify(reward+split).point)
+
+    def test_receipt_template_cannot_overrule_local_warning(self):
+        reader=Mock()
+        img=np.zeros((720,1280,3),np.uint8)
+        with patch('entry.reward_label',return_value=((640,600),.92)):
+            for label in ('扣款','付款','切换角色','Verify now','Top-up','Use Energy','Confirm'):
+                reader.words.side_effect=[[],[(label,640,602)],[]]
+                self.assertFalse(entry.recognize(img,False,reader).point,label)
+            reader.words.side_effect=[[],[(entry.CONTINUE,640,602)],[]]
+            self.assertEqual(entry.recognize(img,False,reader),Cue('reward',(640,600)))
+
+    def test_receipt_heading_in_center_requires_an_independent_receipt_footer(self):
+        img=np.zeros((720,1280,3),np.uint8)
+        reader=Mock()
+        days=('剩余天数：20天',630,190)
+        with patch('entry.reward_label',return_value=((),0)):
+            for heading,full,kind in (
+                    ('月卡奖励',[days,('点击领取',640,560)],'monthly'),
+                    ('小月卡奖励',[days,('点击空白区域关闭',640,560)],'monthly_close'),
+                    ('获得道具',[(entry.CONTINUE,640,562)],'reward')):
+                center=[(heading,635,250),('体力',672,296),('精力',682,330)]
+                reader.words.side_effect=[center,full+center]
+                self.assertEqual(entry.recognize(img,False,reader).kind,kind)
+                for alternate in (TITLE,UPDATE,[],[('领取',640,566)]):
+                    reader.words.side_effect=[center,alternate]
+                    self.assertFalse(entry.recognize(img,False,reader).point)
+                for warning in ('确认','Confirm','购买','切换角色','领取奖励','Top-up','Claim'):
+                    reader.words.side_effect=[center+[(warning,640,475)],full]
+                    self.assertFalse(entry.recognize(img,False,reader).point)
+
+    def test_chinese_title_requires_unobstructed_menu_center_and_logo_retry(self):
+        reader=Mock()
+        img=np.zeros((720,1280,3),np.uint8)
+        menu=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
+              ('退出',1238,664),('版本号:1.0.0.36',84,682)]
+        caption=[('CLICK TO START',640,509)]
+        logo=[('白银之城',635,335)]
+        for warning in ('选择大区','切换大区','更换服务器','更換伺服器','切换角色','连接失败','操作失败',
+                        '验证码','付款10','Please log in','Change Server','Switch Character','其他弹窗'):
+            with self.subTest(warning=warning):
+                extra=[(warning,640,308)]
+                self.assertFalse(classify(menu+caption+extra).point)
+                for frames in ([extra,menu+caption],[[],menu,[],[],logo+extra]):
+                    reader.words.side_effect=frames
+                    cue=entry.recognize(img,False,reader)
+                    self.assertFalse(cue.point or cue.stage=='title_hint')
+                if warning!='其他弹窗':
+                    self.assertFalse(classify(TITLE+extra).point)
+        for warning in ('选择大区','切换大区','更换服务器','更換伺服器','選擇地區'):
+            self.assertEqual(classify(TITLE+[(warning,640,330)]).kind,'server')
+        reader.words.side_effect=[logo,menu+caption]
+        self.assertEqual(entry.recognize(img,False,reader),Cue('enter',(640,509)))
+
     def test_launcher_information_dialog(self):
         data=[('获取配置异常',104,39),('请稍后重试或联系客服。(-25)',277,176),('好的',277,301)]
         self.assertEqual(entry.config_error(data,555,363),(639,597))
@@ -199,7 +284,7 @@ class TestEntry(unittest.TestCase):
         rows=[(10,classify(TITLE))]*3+[(10,Cue('world'))]+[(10,cue)]*2+[(10,Cue('world'))]*2
         self.assertEqual(self.replay(rows),(entry.READY,[(10,(642,575)),(10,(640,632))],0))
         result,events,_=self.replay([(10,cue)]*12)
-        self.assertIn('需要手动',result)
+        self.assertEqual(result,entry.STOP)  # The replay ended during a read-only pause.
         self.assertEqual(events,[(10,(640,632))]*2)
 
     def test_monthly_font(self):
@@ -264,9 +349,13 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((6,4),s))
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
-               launch=True,starting=0,sole=None,monthly=True,uid='',valid_path=True,profile=entry.DEFAULT_SERVER,channel=None):
+               launch=True,starting=0,sole=None,monthly=True,uid='',valid_path=True,profile=entry.DEFAULT_SERVER,channel=None,
+               f8_after=None,progress=None,retry_game=None,retry_uid='',title_probe=None):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
+        task.run_identity=retry_game
+        task.run_uid=retry_uid
+        if progress is not None:task.progress.connect(progress.append)
         task.server_profile=profile
         task.plan=Mock(background=bool(background),launch=launch,monthly_prompt=monthly)
         tick=[-1]
@@ -283,7 +372,9 @@ class TestEntry(unittest.TestCase):
             events.append((who[0],p))
             return True
         def retry(who,cue,layout,stop,refresh,*,cursor_sync,mouse_guard=False):
-            if not refresh():return 'changed'
+            if title_probe and cue.kind=='enter':
+                if not title_probe(refresh):return 'changed'
+            elif not refresh():return 'changed'
             dispatch(who,cue.point)
             return 'sent'
         with ExitStack() as stack:
@@ -292,13 +383,14 @@ class TestEntry(unittest.TestCase):
             stub('time',monotonic=clock,time=entry.monthly_ledger.time.time)
             if isinstance(uid,list):stub('read_uid',side_effect=uid)
             else:stub('read_uid',return_value=uid)
-            stub('down',return_value=False)
+            stub('down',side_effect=lambda key:key==0x77 and f8_after is not None and tick[0]>=f8_after)
             stub('game_channel',return_value=channel)
             stub('game_pids',side_effect=lambda:{21,22} if tick[0]<overlap else
                  ({10} if tick[0]<starting else ({game()} if game() else set())))
             stub('multiple_game_windows',return_value=multiple)
             stub('sole_current_game',return_value=sole)
             stub('locate',side_effect=game)
+            stub('game_identity',side_effect=lambda h:(h,h,100.))
             stub('launcher_window',side_effect=lambda _:state()[0])
             stub('is_launcher',return_value=True)
             stub('is_game',return_value=True)
@@ -320,6 +412,33 @@ class TestEntry(unittest.TestCase):
             if background:focus.assert_not_called()
         return result,events,len(launches)
 
+    def test_outer_retry_does_not_transfer_to_new_or_reused_window_or_start_game(self):
+        for h,old in ((11,(10,10,100.)),(10,(10,10,99.)),(0,(10,10,100.))):
+            with self.subTest(h=h):
+                result,events,starts=self.replay([(h,Cue('world'))]*8,background=True,retry_game=old)
+                self.assertIn('窗口已变化',result)
+                self.assertEqual((events,starts),([],0))
+
+    def test_outer_retry_rechecks_observed_uid_and_refuses_saved_login(self):
+        before='1000000001'
+        options=dict(background=True,retry_game=(10,10,100.),retry_uid=before,monthly=False)
+        frames=[(10,Cue('resume',stage='menu'))]*12
+        self.assertEqual(self.replay(frames,uid=before,**options),(entry.READY,[],0))
+        self.assertEqual(self.replay(frames,uid='',**options),(entry.STOP,[],0))
+        self.assertEqual(self.replay(frames,uid=before,f8_after=1,**options),(entry.STOP,[],0))
+        result,events,starts=self.replay(frames,uid='1000000002',**options)
+        self.assertIn('账号已变化',result)
+        self.assertEqual((events,starts),([],0))
+        result,events,starts=self.replay([(10,classify(SAVED))]*12,**options)
+        self.assertIn('登录状态改变',result)
+        self.assertEqual((events,starts),([],0))
+
+    def test_outer_retry_recovers_when_same_account_reappears(self):
+        uid='1000000001'
+        frames=[(10,Cue('resume',stage='menu'))]*12
+        self.assertEqual(self.replay(frames,background=True,retry_game=(10,10,100.),retry_uid=uid,
+                                     uid=['',uid,uid]),(entry.READY,[],0))
+
     def test_cold_start_update_to_world(self):
         trace=[(0,None)]+[(1,classify(LAUNCH,True))]*4+[(10,classify(UPDATE))]*4+[(0,None)]*9
         trace+=[(1,classify(LAUNCH,True))]*3+[(12,classify(TITLE))]*5+[(12,Cue('loading'))]*2+[(12,Cue('world'))]*9
@@ -340,6 +459,114 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(classify([('Sign In',555,244)]),Cue('auth'))
         frames=[(10,classify(SAVED))]*5+[(10,cue)]*4+[(10,Cue('world'))]*12
         self.assertEqual(self.replay(frames,profile=profile),(entry.READY,[],0))
+
+    def test_global_title_after_manual_login_needs_caption_after_one_wake(self):
+        from server_profile import ServerProfile
+        rows=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
+              ('退出',1238,664),('版本号:1.0.0.36',84,682),('白银之城',630,330)]
+        hint=classify(rows)
+        self.assertTrue(hint.missing_caption)
+        caption=classify(rows+[('CLICK TO START',635,512)])
+        self.assertFalse(hint.matches(caption))
+        profile=ServerProfile('global','EU')
+        login=[(10,Cue('auth'))]*3
+        title=[(10,hint)]*8
+        for bg in (None,True):
+            with self.subTest(background=bg),patch('entry.wake_login_cursor',return_value=True) as fg, \
+                 patch('entry.wake_background_title',return_value=True) as post:
+                result,clicks,_=self.replay(login+title+[(10,caption)]*2,profile=profile,background=bg)
+                self.assertEqual(clicks,[(10,(640,509))])
+                self.assertEqual((fg.call_count,post.call_count),(0,1) if bg else (1,0))
+        with patch('entry.wake_background_title',return_value=True) as post:
+            self.assertFalse(self.replay(login+title+[(10,caption)],profile=profile,background=True)[1])
+            post.assert_called_once()
+            post.reset_mock()
+            for seq,options in [(login+title,dict(launch=False)),(login+title,dict(f8_after=4)),
+                                 ([(10,Cue('server'))]*7,{}),([(10,Cue('idle'))]*9,{})]:
+                self.assertFalse(self.replay(seq,profile=profile,background=True,**options)[1])
+            post.assert_not_called()
+
+    def test_international_layout_requires_complete_sidebar_and_no_account_dialog(self):
+        labels=[('Notices',1221,181),('Settings',1218,248),('Log Out',1228,314),
+                ('Repair',1230,380),('Exit',1236,664),('Version 1.0.0.36',109,682)]
+        self.assertEqual(classify(labels),Cue('idle',stage='title_hint'))
+        caption=[('CLICK TO START',640,509)]
+        self.assertEqual(classify(labels+caption),Cue('enter',(640,509)))
+        for i in range(len(labels)):
+            self.assertFalse(classify(labels[:i]+labels[i+1:]+caption).point)
+        for label in ('Purchase','Confirm','Switch Account','Select Server','Loading','選擇伺服器','Sign In'):
+            cue=classify(labels+caption+[(label,640,300)])
+            self.assertFalse(cue.point or cue.stage=='title_hint',label)
+
+    def test_global_split_sidebar_and_local_caption_never_mix_partial_reads(self):
+        menu=[('Announcements',1159,181),('Settings',1218,248),('Log',1202,314),('Out',1244,316),
+              ('Repair',1230,380),('Exit',1236,664),('Ver.',51,682),('1.0.0.36',128,681)]
+        self.assertEqual(classify(menu),Cue('idle',stage='title_hint'))
+        partial=[('CLICK',555,510),('START',709,510)]
+        local=Mock(return_value=[('CLICK TO START',644,510)])
+        self.assertEqual(classify(menu+partial,read_title=local),Cue('enter',(640,509)))
+        local.return_value=[('TO',640,508)]
+        self.assertEqual(classify(menu+partial,read_title=local),Cue('idle'))
+        for changed in (menu[:3]+[('Out',1239,326)]+menu[4:],menu[:-1],menu+[menu[0]],
+                        menu+[('CLICK',530,491),('TO START',701,527)]):
+            cue=classify(changed)
+            self.assertFalse(cue.point or cue.stage=='title_hint')
+        reader=Mock()
+        img=np.zeros((720,1280,3),np.uint8)
+        for extra in ('Something else','Verify now','Password','OTP','Claim','Top-up','Choose a Region'):
+            reader.words.side_effect=[[(extra,612,345)],menu+[('CLICK TO START',641,510)]]
+            cue=entry.recognize(img,False,reader)
+            self.assertFalse(cue.point or cue.stage=='title_hint',extra)
+
+    def test_english_login_and_character_handoff_requires_new_title_frames(self):
+        from server_profile import ServerProfile
+        profile=ServerProfile('global','EU')
+        menu=[('Notices',1221,181),('Settings',1218,248),('Log Out',1228,314),
+              ('Repair',1230,380),('Exit',1236,664),('Version 1.0.0.36',109,682)]
+        hint=classify(menu)
+        title=classify(menu+[('CLICK TO START',640,509)])
+        for text in ('Create your character','Enter your name','角色命名','选择角色'):
+            cue=classify(menu+[(text,545,273)])
+            self.assertEqual((cue.kind,cue.stage),('auth','character'))
+            self.assertFalse(cue.point)
+        for text in ('Password','SMS Code','Sign-in','Privacy Policy','Verify now','2FA','Choose your server'):
+            cue=classify(menu+[(text,266,520),('CLICK TO START',640,509)])
+            self.assertIn(cue.kind,entry.LOGIN_HINTS.keys()|{'review'})
+            self.assertFalse(cue.point)
+        progress=[]
+        sequence=[(10,classify([('Enter your name',640,350)]))]*2+[(10,hint)]*6
+        with patch('entry.wake_background_title',return_value=True) as wake:
+            events=self.replay(sequence+[(10,title)],profile=profile,background=True,progress=progress)[1]
+            self.assertEqual(events,[])
+            self.assertIn(entry.CHARACTER,progress)
+            self.assertIn(entry.TITLE_WAIT,progress)
+            wake.assert_called_once()
+            wake.reset_mock()
+            events=self.replay(sequence+[(10,title)]*2,profile=profile,background=True)[1]
+            self.assertEqual(events,[(10,(640,509))])
+            wake.assert_called_once()
+
+    def test_wake_message_never_takes_focus_moves_desktop_cursor_or_clicks(self):
+        client=(10,11,123.)
+        layout=entry.Viewport(1080,1920)
+        for case in ('sent','reused','front','resized','f8','denied','busy'):
+            with self.subTest(case=case),patch('entry.w') as win,patch('entry.win32api') as api, \
+                 patch('entry.is_game',return_value=True),patch('entry.locate',return_value=10), \
+                 patch('entry.game_identity',return_value=(10,11,999.) if case=='reused' else client), \
+                 patch('entry.pressed',return_value=case=='busy'),patch('entry.down',return_value=case=='f8'), \
+                 patch('entry.read_only',return_value=case=='denied'):
+                win.GetClientRect.return_value=(0,0,1920,900 if case=='resized' else 1080)
+                win.IsIconic.return_value=False
+                win.IsWindowEnabled.return_value=True
+                win.GetForegroundWindow.return_value=10 if case=='front' else 99
+                self.assertEqual(entry.wake_background_title(client,layout,Mock(is_set=lambda:False)),case=='sent')
+                if case=='sent':
+                    self.assertEqual(win.PostMessage.call_count,1)
+                    self.assertEqual(win.PostMessage.call_args.args[:3],(10,entry.wc.WM_MOUSEMOVE,0))
+                else:win.PostMessage.assert_not_called()
+                win.SetForegroundWindow.assert_not_called()
+                api.SetCursorPos.assert_not_called()
+                api.mouse_event.assert_not_called()
 
     def test_pinned_daily_requires_two_uid_reads_before_resume_or_world(self):
         from server_profile import ServerProfile
@@ -440,11 +667,14 @@ class TestEntry(unittest.TestCase):
             self.assertIn('未退出',result)
             self.assertEqual((events,n),([],0))
 
-    def test_long_loading_has_a_limit(self):
+    def test_long_loading_becomes_read_only(self):
         trace=[(10,classify(TITLE))]*3+[(10,Cue('loading'))]*15
         self.assertEqual(self.replay(trace+[(10,Cue('world'))]*2,step=22)[0],entry.READY)
         result,events,_=self.replay(trace+[(10,Cue('loading'))]*48,step=22)
-        self.assertIn('超时',result)
+        self.assertEqual(result,entry.STOP)
+        self.assertEqual(events,[(10,(642,575))])
+        result,events,_=self.replay(trace+[(10,Cue('loading'))]*48+[(10,Cue('world'))]*6,step=22)
+        self.assertEqual(result,entry.READY)
         self.assertEqual(events,[(10,(642,575))])
 
     def test_auto_restart_and_auth(self):
@@ -458,6 +688,43 @@ class TestEntry(unittest.TestCase):
         self.assertIn('重复重启',result)
         self.assertEqual(len(events),1)
         self.assertEqual(count,0)
+
+    def test_background_monthly_and_login_rewards_resume_without_resetting_click_limits(self):
+        for cue in (Cue('monthly',(640,564),'25'),Cue('monthly_close',(640,564),'25'),
+                    Cue('reward',(640,632))):
+            progress=[]
+            frames=[(10,cue)]*46+[(10,Cue('world'))]*14
+            result,events,launches=self.replay(frames,background=True,progress=progress)
+            self.assertEqual((result,events,launches),(entry.READY,[(10,cue.point)]*2,0))
+            messages=[msg for msg in progress if '秒后自动继续' in msg]
+            for msg,seconds in zip(messages[:3],(3,5,8)):
+                self.assertIn(f'{seconds} 秒后自动继续',msg)
+            self.assertGreaterEqual(len(messages),3)
+
+    def test_monthly_pause_stop_and_window_replacement_never_handoff(self):
+        card=Cue('monthly',(640,564),'25')
+        frames=[(10,card)]*17
+        with patch('entry.monthly_ledger.mark') as mark:
+            result,events,launches=self.replay(frames+[(10,Cue('world'))]*12,background=True,f8_after=14)
+            self.assertEqual((result,events,launches),(entry.STOP,[(10,card.point)]*2,0))
+            result,events,launches=self.replay(frames+[(11,Cue('world'))]*12,background=True)
+            self.assertIn('窗口已变化',result)
+            self.assertEqual((events,launches),([(10,card.point)]*2,0))
+            mark.assert_not_called()
+
+    def test_watch_expiration_never_restarts_or_repeats_title(self):
+        frames=[(10,classify(TITLE))]*3+[(10,Cue('idle'))]*14+[(10,classify(TITLE))]*6
+        result,events,launches=self.replay(frames+[(10,Cue('world'))]*6,step=21,background=True)
+        self.assertEqual((result,events,launches),(entry.READY,[(10,(642,575))],0))
+
+    def test_update_wait_keeps_original_window_and_never_restarts(self):
+        update=(10,classify(UPDATE))
+        frames=[update]*12
+        result,events,launches=self.replay(frames+[(10,Cue('world'))]*6,background=True,step=15)
+        self.assertEqual((result,events,launches),(entry.READY,[(10,update[1].point)],0))
+        result,events,launches=self.replay(frames+[(11,Cue('world'))]*6,background=True,step=15)
+        self.assertIn('窗口已变化',result)
+        self.assertEqual((events,launches),([(10,update[1].point)],0))
 
     def test_background_update_confirm_retries_once_when_old_client_stays(self):
         trace=[(10,classify(UPDATE))]*14+[(11,Cue('world'))]*14
@@ -477,6 +744,14 @@ class TestEntry(unittest.TestCase):
         trace=[(10,classify(UPDATE))]*4+[(11,Cue('world'))]*14
         result,events,count=self.replay(trace,background=True)
         self.assertEqual(events,[(10,(642,474))])
+
+    def test_update_retry_never_sent_after_f8_on_foreground_or_different_prompt(self):
+        prompt=(10,classify(UPDATE))
+        for label in ('购买','取消','消耗体力','是否继续'):
+            self.assertFalse(classify(UPDATE+[(label,610,372)]).point)
+        for trace,kw in [([prompt]*17,dict(background=True,f8_after=4)),([prompt]*17,{}),
+                         ([prompt]*5+[(10,Cue('auth'))]*10,dict(background=True))]:
+            self.assertEqual(self.replay(trace,**kw)[1],[(10,(642,474))])
 
     def test_unverified_saved_login_has_no_action(self):
         for label in ('一键登录','键登录'):
@@ -499,7 +774,8 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(classify(SAVED,True).point)
         for rows in (SAVED[:-1],SAVED[1:],SAVED+[SAVED[0]],[(SAVED[0][0],350,331)]+SAVED[1:]):
             self.assertFalse(classify(rows).point)
-        for label in ('账号密码','验证码','同意协议','用户协议','注册','取消','确认','提示','是否切换账号'):
+        for label in ('账号密码','验证码','同意协议','用户协议','注册','取消','确认','提示','是否切换账号',
+                      'Switch Account','Purchase','Confirm','Accept','Privacy','Use 60','Cancel'):
             self.assertFalse(classify(SAVED+[(label,639,560)]).point)
         other=classify([('139****0000',530,325)]+SAVED[1:])
         self.assertFalse(login.matches(other))
@@ -603,7 +879,7 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(result,entry.READY)
         self.assertEqual(events,[(10,(642,575))]*2+[(10,(640,565)),(10,(640,665))])
         result,events,_=self.replay([card]*18,background=True)
-        self.assertIn('小月卡领取页仍在',result)
+        self.assertEqual(result,entry.STOP)
         self.assertEqual(events,[(10,(640,565))]*2)
         for change in [(10,Cue('idle')),(10,Cue('world')),(10,Cue('saved_login')),
                        (11,card[1]),(10,Cue('monthly',(640,565),'27'))]:
@@ -632,7 +908,7 @@ class TestEntry(unittest.TestCase):
                      [days,footer,('点击领取',640,565)],[days,footer,footer]):
             self.assertFalse(classify(rows).point)
         result,events,_=self.replay(display*10,background=True)
-        self.assertIn('小月卡关闭页仍在',result)
+        self.assertEqual(result,entry.STOP)
         self.assertEqual(events,[(10,close.point)]*2)
         result,events,_=self.replay([(10,claim)]*4+display*9,background=True)
         self.assertEqual(events,[(10,claim.point)]*2+[(10,close.point)]*2)
@@ -665,6 +941,24 @@ class TestEntry(unittest.TestCase):
             result,events,_=self.replay(trace+world,background=True)
             self.assertEqual(result,entry.READY)
             self.assertEqual(events,[(10,(642,575))]*count)
+
+    def test_title_retry_requires_a_fresh_capture_and_the_same_game_instance(self):
+        frames=[(10,classify(TITLE))]*14+[(10,Cue('world'))]*10
+        for fault in ('slow_ocr','changed_window','reused_handle','stop'):
+            def probe(refresh):
+                with ExitStack() as stack:
+                    if fault=='slow_ocr':
+                        stack.enter_context(patch('entry.time.monotonic',side_effect=[1.,2.31]))
+                    elif fault=='changed_window':
+                        stack.enter_context(patch('entry.locate',return_value=20))
+                    elif fault=='reused_handle':
+                        stack.enter_context(patch('entry.game_identity',return_value=(10,10,200.)))
+                    else:stack.enter_context(patch('entry.down',return_value=True))
+                    return refresh()
+            with self.subTest(fault=fault):
+                result,events,_=self.replay(frames,background=True,title_probe=probe)
+                self.assertEqual(result,entry.READY)
+                self.assertEqual(events,[(10,(642,575))])
 
     def test_background_login_messages(self):
         with (patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),
@@ -745,6 +1039,8 @@ class TestEntry(unittest.TestCase):
                 def stub(name,**args):return stack.enter_context(patch('entry.'+name,**args))
                 win=stub('w')
                 stub('owner',side_effect=lambda h:(h,10+h))
+                stub('win32process.GetWindowThreadProcessId',return_value=(55,11))
+                state=stub('_attack_app_state',return_value=True)
                 stub('is_game',side_effect=lambda h:h==1)
                 stub('read_only',return_value=False)
                 stub('down',return_value=False)
@@ -771,6 +1067,8 @@ class TestEntry(unittest.TestCase):
                 result=entry.retry_monthly((1,11),card,entry.Viewport(1080,1920),stop,refresh,
                                            cursor_sync=case!='no_cursor',mouse_guard=case=='protected_move')
                 self.assertEqual(result,{'ok':'sent','no_cursor':'sent','protected_move':'sent','busy':'busy'}.get(case,'changed'))
+                self.assertEqual([c.args[2] for c in state.call_args_list],
+                                 [True,False] if case in ('ok','no_cursor','protected_move','stop') else [])
                 physical.assert_not_called()
                 win.SetForegroundWindow.assert_not_called()
                 buttons=[c.args[1] for c in win.PostMessage.call_args_list if c.args[1] in (513,514)]
@@ -780,6 +1078,56 @@ class TestEntry(unittest.TestCase):
                 if case=='no_cursor':move.assert_not_called()
                 if case=='protected_move':guard.assert_called_once_with(1)
                 self.assertEqual(mouse[0],(800,400) if case in ('user_mouse','protected_move') else old)
+
+    def test_monthly_retry_checks_card_again_after_app_notification(self):
+        for kind in entry.CARDS:
+            for case in ('sent','changed','refused','stop','exception','other_pid'):
+                with self.subTest(kind=kind,case=case),ExitStack() as stack:
+                    def stub(name,**kw):return stack.enter_context(patch('entry.'+name,**kw))
+                    win=stub('w')
+                    win.IsIconic.return_value=False
+                    win.GetClientRect.return_value=(0,0,1280,720)
+                    win.GetForegroundWindow.return_value=9
+                    stub('owner',return_value=(1,11))
+                    stub('is_game',return_value=True)
+                    stub('read_only',return_value=False)
+                    stub('win32process.GetWindowThreadProcessId',return_value=(55,12 if case=='other_pid' else 11))
+                    events=[]
+                    def notify(h,target,on):
+                        events.append('on' if on else 'off')
+                        return case!='refused'
+                    def verify():
+                        events.append('verify')
+                        return case!='changed' or 'on' not in events
+                    def click(*a,**kwargs):
+                        events.append('click')
+                        if case=='exception':raise OSError('window lost')
+                        return True
+                    stub('_attack_app_state',side_effect=notify)
+                    stub('click',side_effect=click)
+                    stop=Mock(is_set=lambda:False,wait=lambda _:case=='stop')
+                    def retry():
+                        return entry.retry_monthly((1,11),Cue(kind,(640,564),'25'),entry.Viewport(720,1280),
+                                                   stop,verify,cursor_sync=False)
+                    if case=='exception':
+                        with self.assertRaises(OSError):retry()
+                    else:
+                        self.assertEqual(retry(),'sent' if case=='sent' else 'changed')
+                    expected=['verify','on','verify','click','off']
+                    self.assertEqual(events,{'changed':['verify','on','verify','off'],'stop':['verify','on','off'],
+                                             'refused':['verify','on'],'other_pid':['verify']}.get(case,expected))
+                    win.SetForegroundWindow.assert_not_called()
+
+    def test_monthly_retry_refuses_new_uid_and_keeps_receipt_pending(self):
+        uid='1000000001'
+        card=(10,Cue('monthly',(640,564),'25'))
+        with patch('entry.monthly_ledger.needs_check',return_value=True),patch('entry.monthly_ledger.mark') as mark:
+            # Two reads before the first click, two while rechecking the
+            # persistent page, then a different UID on the fresh retry frame.
+            result,events,_=self.replay([card]*14,background=True,uid=[uid]*4+['1000000002'])
+            self.assertIn('UID 发生变化',result)
+            self.assertEqual(events,[(10,(640,564))])
+            mark.assert_not_called()
 
     def test_only_launcher_owned_config_error_can_be_dismissed_in_background(self):
         with (patch('entry.w') as win,patch('entry.owner',side_effect=lambda h:(h,10)),

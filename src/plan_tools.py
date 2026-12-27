@@ -20,8 +20,8 @@ from daily_vision import GROUPS, TIER
 # Do not serialize worker.cfg. It also contains machine-specific preferences.
 SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat '
           'daily_coffee daily_food vine_enter vine_retry vine_claim cafe_claim cafe_quick_finish').split()
-BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_single_room hotel_claim hotel_double'.split()
-NUMBERS='delay hotel_delay hotel_budget hotel_single_room_runs cafe_reserve vine_rounds'.split()
+BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_claim hotel_double'.split()
+NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds'.split()
 COMBOS='combat_mode hotel_drops cafe_mode vine_mode vine_strategy'.split()
 TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
 # A schedule also captures the claim switches. Never include those in startup preferences.
@@ -33,7 +33,7 @@ def migrate_coffee(values):
     if isinstance(values,dict) and 'vine_budget' in values:
         values=values.copy()
         old=values.pop('vine_budget')
-        if type(old)!=int or not 5<=old<=300 or old%5 or type(values.get('vine_claim'))!=bool:
+        if type(old)!=int or old<5 or old%5 or type(values.get('vine_claim'))!=bool:
             raise ValueError('旧版红藤设置无效')
         # Never promote a previously capped plan to spending the entire balance.
         if values.get('vine_rounds')!=0:values['vine_claim']=False
@@ -42,8 +42,8 @@ def migrate_coffee(values):
         values=values.copy()
         rounds,budget=values.pop('rounds'),values.pop('budget')
         unit=2 if values.get('cafe_mode')=='peak' else 20
-        if (type(rounds)!=int or not 1<=rounds<=15 or type(budget)!=int
-                or not unit<=budget<=300 or budget%unit or type(values.get('cafe_claim'))!=bool):
+        if (type(rounds)!=int or rounds<1 or type(budget)!=int
+                or budget<unit or budget%unit or type(values.get('cafe_claim'))!=bool):
             raise ValueError('旧版咖啡设置无效')
         values.update(cafe_reserve=0,cafe_claim=False)
     return values
@@ -124,10 +124,11 @@ class PlanTools:
         self.report=label('',14,wrap=True,tr=False)
         box.addWidget(self.report)
         row(box,btn('导出记录 CSV',self.csv))
-        box=card(body,'副本、房间与收益','包含单独启动和队列任务，保留最近 500 条明细。历练计已确认领奖份数，材料仅计核实掉落。房间计时包含找门和续订，中途停止也计入。')
-        self.detail_report=label('',14,wrap=True,tr=False)
+        box=card(body,'副本、房间与收益','包含单独启动和队列任务，保留最近 500 条明细。历练计已确认领奖份数，材料仅计核实掉落。完整通关包含找门和续订，速刷按房号汇总多局房内用时和次数。')
+        self.detail_report=label('',14,wrap=True)
         box.addWidget(self.detail_report)
-        row(box,btn('导出明细 CSV',self.details_csv))
+        row(box,btn('导出明细 CSV',self.details_csv),btn('导出速刷记录 CSV',self.sprints_csv))
+        box.addWidget(caption('速刷另存最近 500 局，按整轮时间计算功绩效率。精力只比较同一界面的前后读数，净变化包含自然恢复。'))
 
     def _set_message(self,text):
         self._message_raw=text
@@ -161,6 +162,10 @@ class PlanTools:
         file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行明细'),'OK-SP 运行明细.csv','CSV (*.csv)')
         if file:self.details.export(file)
 
+    def sprints_csv(self):
+        file,_=QFileDialog.getSaveFileName(self.q.p,'导出速刷记录','OK-SP 旅馆速刷.csv','CSV (*.csv)')
+        if file:self.details.sprints.export(file)
+
     def refresh(self):
         titles={k:i18n.t(v) for k,v in TASKS.items()}
         self.report.setText(i18n.translate_event(self.q.j.cycles.summary(titles)))
@@ -175,7 +180,7 @@ class PlanTools:
 
     def run(self,fn):
         try:
-            if fn not in (self.csv,self.details_csv):self.available()
+            if fn not in (self.csv,self.details_csv,self.sprints_csv):self.available()
             fn()
         except (OSError,ValueError,KeyError,TypeError,RecursionError) as exc:
             self._set_message('未完成 · '+str(exc))
@@ -281,7 +286,8 @@ class PlanTools:
         settings(data['cycles'])
         values=migrate_coffee(data['widgets'])
         if isinstance(values,dict):
-            values={'combat_mode':'simple','hotel_grapple':False,'hotel_single_room':False,'hotel_single_room_runs':1,'cafe_quick_finish':False,**values}
+            values={'combat_mode':'simple','hotel_grapple':False,'cafe_quick_finish':False,
+                    'hotel_mode':'full','hotel_runs':90,'hotel_free':'manual',**values}
         if values is not data['widgets']:data=dict(data,widgets=values)
         if not isinstance(values,dict) or values.keys()!=self.widgets().keys():raise ValueError('任务设置不完整')
         self.set_widgets(values)
@@ -371,6 +377,7 @@ class PlanTools:
         q.mode.setCurrentIndex(0)
         q.paid.setChecked(False)
         q.skip_coffee.setChecked(False)
+        q.skip_vine_loss.setChecked(False)
         values=data['widgets'].copy()
         if not restore:
             for key in ('daily_spend','daily_coffee','daily_food','hotel_claim','vine_claim','cafe_claim'):

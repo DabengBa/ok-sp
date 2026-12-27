@@ -32,7 +32,8 @@ import detail_log
 from dataclasses import asdict
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
-from affairs import Plan, COFFEE_ESTIMATE, LEISURE_CAP, ACTIVITY_CAP
+from affairs import Plan, COFFEE_ESTIMATE, ACTIVITY_CAP
+from queue_ledger import BY_BALANCE
 from panel_kit import Shell, RunIcon
 from plan_tools import TASK_PREFERENCES
 from task_plan import TASKS
@@ -61,10 +62,6 @@ TIMING_LABELS = {
     'patrol': '巡游',
     'inventory_scan': '背包扫描',
 }
-
-# Combat modes that hand input to the local rotation driver. Both need the
-# in-game simplified mode turned off; they only differ in how roles are chosen.
-ROTATION_MODES=('rotation','roster')
 
 
 def close_startup_launcher():
@@ -130,6 +127,7 @@ class Panel(Shell):
         self._goal_prefix=''
         self.setWindowTitle(self._window_title())
         self.worker=Worker()
+        self.worker.hotel_config_dir=CONFIG
         self.daily=Daily()
         self.entering=False
         self.coffee=Coffee()
@@ -152,7 +150,7 @@ class Panel(Shell):
         cfg=dict(DEFAULTS,**TASK_PREFERENCES,combat_mode='simple',theme='dark',language=i18n.DEFAULT_LANGUAGE,child_mode=False,mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  close_launcher_after_start=True,background_mute=False,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
-                 daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
+                 daily_spend=False,manager_daily_budget=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,cafe_quick_finish=False)
         legacy=False
         try:
@@ -246,6 +244,7 @@ class Panel(Shell):
         self.worker.event.connect(self.note)
         self.worker.mode_warning.connect(self.show_mode_warning)
         self.worker.halted.connect(self.halt)
+        self.worker.hotel_receipt.connect(self.record_hotel_receipt)
         self.worker.preview.connect(self.picture)
         self.coffee.finished.connect(self.coffee_done)
         self.coffee.preview.connect(self.picture)
@@ -322,11 +321,16 @@ class Panel(Shell):
         if self.hotel_active:
             hint = i18n.t('请显示房间进度，选卡和选门由你操作。')
             if self.buttons['hotel_start'].isChecked() and self.buttons['hotel_route'].isChecked():
-                hint = ' · '.join(box.currentText() for box in self.hotel_choices.values()) + sep
-                budget = self.hotel_budget.value()
-                hint += (i18n.t('住宿激励最多消耗 {budget} 点。', budget=budget)
-                         if self.buttons['hotel_claim'].isChecked() else i18n.t('不领取体力宝箱。'))
-                hint += i18n.t('通关后自动退房并返回大世界。' if self.buttons['hotel_return'].isChecked() else '通关后手动退房。')
+                sprint=self.hotel_choices['hotel_mode'].currentData() in ('weekly','elite')
+                hint = ' · '.join(box.currentText() for key,box in self.hotel_choices.items()
+                                 if sprint or key not in ('hotel_runs','hotel_free')) + sep
+                if sprint:
+                    hint+=i18n.t('仅新开客房，不消耗精力。功绩满或未增长即停。')
+                    hint+=i18n.t('完成后返回大世界。' if self.buttons['hotel_return'].isChecked() else '完成后留在大厅。')
+                else:
+                    hint+=(i18n.t('住宿激励最多消耗 {budget} 点。',budget=self.hotel_budget.value())
+                           if self.buttons['hotel_claim'].isChecked() else i18n.t('不领取体力宝箱。'))
+                    hint+=i18n.t('通关后自动退房并返回大世界。' if self.buttons['hotel_return'].isChecked() else '通关后手动退房。')
             text = i18n.t('希尔伯特旅馆 · ') + hint
             self.goal.setText(text)
             self.task_state.setText(text)
@@ -348,8 +352,6 @@ class Panel(Shell):
         self.refresh_elapsed(force=True)
         self._refresh_input_mode()
         self._refresh_method_label()
-        if hasattr(self, 'suite') and hasattr(self.suite, 'tools') and hasattr(self.suite.tools, 'refresh_diagnostics'):
-            self.suite.tools.refresh_diagnostics()
         if self._status_raw:
             self.set_status(self._status_raw, self._status_prefix)
         if self._daily_status_raw:
@@ -476,7 +478,9 @@ class Panel(Shell):
             self.elapsed_label.setToolTip(display_name+i18n.t(' · 本次运行耗时') if key else '')
         if key:
             start=q.attempt[1] if q.running and q.attempt and q.attempt[0]==key else self._timing_start
-            minutes,seconds=divmod(max(0,int(now-start)),60)
+            # The monotonic clock is a float. A whole second can be just
+            # below its boundary after subtraction (128.2 - 63.2 < 65).
+            minutes,seconds=divmod(max(0,int(round(now-start,6))),60)
             hours,minutes=divmod(minutes,60)
             elapsed=(f'{hours:02d}:' if hours else '')+f'{minutes:02d}:{seconds:02d}'
             self.elapsed_label.setText(elapsed)
@@ -535,17 +539,16 @@ class Panel(Shell):
         except OSError:
             self.note('无法打开日志目录')
 
-    def rotation_enabled(self):
-        return (self.combat_mode.currentData() in ROTATION_MODES and not self.hotel_active
-                and not self.suite.running and not self.suite.patrol.active
-                and not getattr(self,'managed_task',False))
-
     def rotation_plan(self,*,instance=False):
-        """The plan for the selected combat mode. Only built-in data, no import."""
         if self.combat_mode.currentData()=='roster':
             return self.suite.policies.plan(instances=instance)
         from team_workshop import automatic_rotation
         return automatic_rotation(instance=instance)
+
+    def rotation_enabled(self):
+        return (self.combat_mode.currentData() in ('rotation','roster') and not self.hotel_active
+                and not self.suite.running and not self.suite.patrol.active
+                and not getattr(self,'managed_task',False))
 
     def sync(self,*_):
         if self.entering:return
@@ -557,7 +560,6 @@ class Panel(Shell):
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
         cfg['hotel_budget']=self.hotel_budget.value()
-        cfg['hotel_single_room_runs']=self.hotel_single_room_runs.value()
         cfg['hotel_drops']=self.hotel_drops.currentData() or ''
         for name,select in self.hotel_choices.items():
             cfg[name]=select.currentData()
@@ -573,35 +575,17 @@ class Panel(Shell):
             cfg['assume_combat']=True
             if self.running and not self.brewing:
                 cfg['team_rotation']=self.rotation_plan()
-                detail_log.snapshot('注入打轴',
-                                    mode=self.combat_mode.currentData(),
-                                    running=self.running,
-                                    opener=cfg['team_rotation'].get('opener'),
-                                    roster=cfg['team_rotation'].get('roster'),
-                                    axis=cfg['team_rotation'].get('axis') or '',
-                                    scripts=sum(1 for r in
-                                                (cfg['team_rotation'].get('policies') or {}).values()
-                                                if (r.get('script') or '').strip()))
-            else:
-                detail_log.snapshot('未注入打轴',reason='未运行或冲泡中',
-                                    running=self.running,brewing=self.brewing)
-        else:
-            detail_log.snapshot('未注入打轴',reason='模式或任务不符',
-                                mode=self.combat_mode.currentData(),
-                                enabled=self.rotation_enabled(),
-                                auto_combat=cfg['auto_combat'],
-                                hotel=self.hotel_active)
         self.buttons['hotel_start'].setEnabled(editable)
         self.buttons['hotel_route'].setEnabled(editable and cfg['hotel_start'])
         claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
         for select in self.hotel_choices.values():select.setEnabled(claim_enabled)
         self.buttons['hotel_grapple'].setEnabled(claim_enabled)
-        self.buttons['hotel_claim'].setEnabled(claim_enabled)
         self.buttons['hotel_return'].setEnabled(claim_enabled)
-        self.buttons['hotel_single_room'].setEnabled(claim_enabled)
-        self.hotel_single_room_runs.setEnabled(claim_enabled and cfg['hotel_single_room'])
-        if hasattr(self,'hotel_single_room_runs_row'):
-            self.hotel_single_room_runs_row.setVisible(cfg['hotel_single_room'])
+        sprint=cfg['hotel_mode'] in ('weekly','elite')
+        for key in ('hotel_runs','hotel_free'):
+            self.hotel_choices[key].setEnabled(claim_enabled and sprint)
+        claim_enabled=claim_enabled and not sprint
+        self.buttons['hotel_claim'].setEnabled(claim_enabled)
         self.hotel_budget.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.hotel_drops.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.buttons['hotel_double'].setEnabled(claim_enabled and cfg['hotel_claim'] and cfg['hotel_budget']>=120)
@@ -654,7 +638,7 @@ class Panel(Shell):
                  entry_record=self.entry_record.isChecked(),
                  daily_name=self.daily_name.currentData(),daily_tier=self.daily_tier.currentIndex(),
                  daily_launch=self.daily_launch.isChecked(),daily_estate=self.daily_estate.isChecked(),
-                 daily_spend=self.daily_spend.isChecked(),
+                 daily_spend=self.daily_spend.isChecked(),manager_daily_budget=self.manager_daily_budget.isChecked(),
                  daily_rewards=self.daily_rewards.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
@@ -694,6 +678,9 @@ class Panel(Shell):
             self.config_warning=f'配置保存失败（{exc}）；本次设置不会覆盖原文件。'
             self.note(self.config_warning)
 
+    def record_hotel_receipt(self,record):
+        self.suite.plans.record(sprint=record)
+
     def toggle_hotel(self):
         if not self.hotel_active and self.suite.unresolved('hotel'):return
         if self.child_mode:return self.child_control.start('hotel')
@@ -725,6 +712,8 @@ class Panel(Shell):
                                if w.isEnabled()]
             for widget in self.hotel_locked:widget.setEnabled(False)
             text='希尔伯特旅馆已启动 · 请勿最小化游戏，F8 停止'
+            if not self.buttons['auto_combat'].isChecked():
+                self.note('旅馆 · 当前使用普攻连点。需要长按普攻和游戏辅助放技能、大招时，请在启动旅馆前开启「自动战斗」。')
         self.hotel_go.set_task_action('停止任务    F8' if self.hotel_active else '运行任务',self.hotel_active)
         self.sync()
         self.set_hotel_status(text)
@@ -793,7 +782,7 @@ class Panel(Shell):
                            group=DEFAULT_GROUP if mixed else self.daily_group.currentData(),
                            name=DEFAULT_NAME if mixed else self.daily_name.currentData(),
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
-                           budget=self.suite.limit('daily',self.daily_limit()),
+                           budget=self.suite.limit('daily',self.daily_limit()),budget_source=self.suite.daily_budget_source(),
                            auto_combat=self.daily_auto_combat.isChecked(),
                            assume_combat=self.rotation_enabled() or self.buttons['assume_combat'].isChecked(),
                            background=self.buttons['background'].isChecked(),
@@ -817,6 +806,7 @@ class Panel(Shell):
         self.daily_go.set_task_action('停止任务    F8',True)
         self.refresh_power()
         self.tasks.refresh()
+        self.entry_note(f'本次历练预算 {plan.total_budget} 点 · {plan.budget_source}')
         self.entry_note(' → '.join(name for enabled,name in (
             (plan.launch,'检查游戏并登录'),(plan.budget,f'历练合计上限 {plan.total_budget} 点' if plan.training else f'历练上限 {plan.budget} 点'),
             (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
@@ -931,14 +921,16 @@ class Panel(Shell):
         mode=self.vine_mode.currentData()
         if self.suite.launching:
             # Explicit command limits and the shared queue ledger still apply.
-            budget=self.suite.limit('vine',LEISURE_CAP if paid else 0)
+            budget=self.suite.limit('vine',BY_BALANCE if paid else 0)
             paid=bool(budget)
             settings=self.suite.ledger.settings
-            rounds,mode=settings['rounds'],settings['mode']
+            rounds,mode=settings['rounds'] or 1,settings['mode']
+            if budget==BY_BALANCE:
+                rounds,budget=0,0
         if budget%5:
             self.set_vine_status('体力预算必须为 5 的倍数，尚未启动')
             return
-        skip_shop=self.suite.launching and getattr(self.suite.cli,'no_shop',False)
+        skip_shop=self.suite.launching and self.suite.j.no_shop
         job=VinePlan(rounds=rounds,strategy=self.vine_strategy.currentData(),
                      shop=not (advice or skip_shop),claim=paid,advice=advice,
                      cursor_sync=self.cursor_sync and not advice,
@@ -950,7 +942,7 @@ class Panel(Shell):
 
     def shared_controls(self):
         items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_quick_finish,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
-        return [*items,self.hotel_budget,self.hotel_single_room_runs,self.hotel_drops,*self.hotel_choices.values()]
+        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
         if not self.brewing and self.suite.unresolved('vine' if vine else 'coffee'):return
@@ -989,7 +981,7 @@ class Panel(Shell):
             self.note('仅分析当前手牌' if vine.advice else
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
         else:
-            budget=self.suite.limit('coffee',LEISURE_CAP if self.cafe_claim.isChecked() else 0)
+            budget=self.suite.limit('coffee',BY_BALANCE if self.cafe_claim.isChecked() else 0)
             settings=self.suite.ledger.settings if self.suite.launching else {}
             by_balance=bool(budget) or ('reserve' in settings and self.suite.spending)
             reserve=settings.get('reserve',self.cafe_reserve.value()) if by_balance else 0
@@ -1210,11 +1202,21 @@ def run_managed(app,win,request):
     order=win.suite.j.order if request.task=='queue' else [request.task]
     background=win.buttons['background'].isChecked()
     command_log(f'{VERSION} · 配置 {win.cfgpath} · {" → ".join(order)} · 后台{"开启" if background else "关闭"}')
+    request=win.suite.resolve_command(request)
+    if request.task=='daily':
+        command_log(f'每日任务 · 历练预算 {request.budget} 点 · {request.budget_source}')
+        if not request.budget_explicit and not request.budget and not win.suite.j.pending:
+            command_log('如需管家清体力，请在「每日任务」同时勾选「按预算清体力」和「管家沿用助手体力设置」')
+    if win.suite.j.can_resume_managed(request):
+        command_log('检测到上次中断的同一管家单项，符合不消费续跑条件')
+    if hint:=win.suite.shop_hint():command_log(hint)
+    elif 'vine' in order and request.no_shop:command_log('本次红藤将跳过桌边购买和刷新。')
     if 'hotel' in order:
         choices=win.hotel_choices
         target=(choices['hotel_level'].currentText()+' '+choices['hotel_difficulty'].currentText()
                 if choices['hotel_level'].currentData() else '未指定关卡，仅接手当前旅馆')
-        command_log('旅馆 · '+target+' · 体力预算 '+str(request.budget))
+        mode=choices['hotel_mode']
+        command_log('旅馆 · '+mode.currentText()+' · '+target+' · 体力预算 '+str(request.budget if mode.currentData()=='full' else 0))
         command_log('旅馆固定使用简化模式 · 首次从大世界核对，房间内接手只提醒')
     if request.check_config:
         problem=win.suite.command_problem(request)
@@ -1233,14 +1235,17 @@ def run_managed(app,win,request):
         suite=win.suite
         if suite.running or win.child_control.active:return
         timer.stop()
-        if suite.command_result=='' and not suite.j.pending and not suite.j.blocked:
+        if suite.command_result=='' and not (suite.j.pending or suite.j.active or suite.j.blocked or suite.j.accounts.pending):
             if request.close_game and not win.daily.close_assistant:
                 command_log('日常已完成，游戏退出未完成 · '+win.daily_status.text())
             else:
                 code=0
                 command_log(request.task+' 已完成')
         else:
-            command_log(request.task+' 未完成 · '+(suite.command_result or '队列保存失败或已中断'))
+            reason=suite.command_result or '队列保存失败或已中断'
+            command_log(request.task+' 未完成 · '+reason)
+            hint=suite.recovery_hint()
+            if hint and hint not in reason:command_log(hint)
         win.close()
         app.exit(code)
 

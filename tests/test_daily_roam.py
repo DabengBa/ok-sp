@@ -4,11 +4,59 @@ from unittest.mock import Mock,patch,call
 import numpy as np
 import daily_roam as roam
 import daily_vision as dv
-from daily import Route,Ledger
+from daily import Route,Ledger,ObservationTimeout
 from affairs import Affairs,Plan,Bill,core
 
 
 class Roam(unittest.TestCase):
+    def test_empty_score_crop_requires_five_aligned_tiers_and_one_distinct_score(self):
+        tiers=[('城中漫游',262,159),('100',270,227),('80',269,285),('60',269,344),('40',269,401),('20',269,458)]
+        reader=Mock()
+        with patch.object(dv,'scene',return_value='roam'),patch.object(dv,'collected',return_value=False) as collected:
+            for score in (0,20,100):
+                reader.words.side_effect=[[],[(str(score),249,543)]+tiers,[]]
+                self.assertEqual(roam.tasks(None,reader).score,score)
+            for column in (tiers,tiers+[('0',249,543)]*2,tiers+[('0',269,458)],
+                           tiers+[('O',249,543)],tiers+[('10',200,543)],
+                           tiers[:-1]+[('0',249,543)],tiers[:-1]+[('80',269,458),('0',249,543)],
+                           [('历练',262,159)]+tiers[1:]+[('0',249,543)]):
+                reader.words.side_effect=[[],column]
+                self.assertEqual(roam.tasks(None,reader).score,-1)
+            reader.words.side_effect=[[('0',249,543),('20',269,531)]]
+            self.assertEqual(roam.tasks(None,reader).score,-1)
+            collected.side_effect=lambda frame,tier:tier==20
+            reader.words.side_effect=[[],tiers+[('0',249,543)]]
+            self.assertEqual(roam.tasks(None,reader).score,-1)
+
+    def test_scrolling_can_ignore_unrelated_text_noise_but_not_progress_or_movement(self):
+        a=roam.parse_rows(20,[('登录游戏',413,224),('累计消耗150点精力',433,335),('进度30/150',417,383)],[])
+        b=roam.parse_rows(20,[('登录游',413,225),('累计消耗150点精力',434,338),('进度30/150',417,385)],[])
+        self.assertNotEqual(a,b)
+        self.assertTrue(roam.same_tasks(a,b))
+        for page in (roam.Tasks(40,b.entries,(),b.position),
+                     roam.Tasks(20,(('energy',60),),(),b.position),
+                     roam.Tasks(20,b.entries,(1028,340),b.position),
+                     roam.Tasks(20,b.entries,(),tuple((s,y+6) for s,y in b.position)),
+                     roam.Tasks(20,b.entries,(),())):
+            self.assertFalse(roam.same_tasks(a,page))
+
+    def test_unstable_optional_list_cannot_restart_or_spend(self):
+        r=Mock(plan=dv.Plan(),book=Ledger(dv.Plan()))
+        r.collect_tiers.return_value=False
+        r.stable.side_effect=ObservationTimeout('城中漫游任务列表未稳定')
+        with patch.object(roam,'run_coffee') as coffee,patch.object(roam,'use_food') as food:
+            self.assertFalse(Route.gifts(r))
+            coffee.assert_not_called()
+            food.assert_not_called()
+            r.home.assert_called_once()
+            r.todo.assert_called_once_with('roam')
+            r.click.assert_not_called()
+            r.send.assert_not_called()
+            self.assertIn('不追加消耗',str(r.note.call_args_list))
+            self.assertEqual((r.book.confirmed,r.book.leisure,r.book.item_used),(0,0,False))
+            r.stable.side_effect=roam.ReviewRequired('窗口已变化')
+            with self.assertRaises(roam.ReviewRequired):Route.gifts(r)
+
     def test_daily_coffee_preserves_background_and_cursor_options(self):
         route=Mock(plan=dv.Plan(background=True,cursor_sync=False))
         with (patch('coffee.core.load_config'),patch('coffee.Bridge') as bridge,
@@ -162,6 +210,7 @@ class Roam(unittest.TestCase):
     def test_daily_peak_accepts_full_six_shares_and_caps_sixteen(self):
         for count,cost in ((6,12),(11,22),(15,30),(16,30)):
             t=Affairs(Mock(),Mock(),Mock(),Plan('peak',1,30,daily_activity=True),Mock())
+            t.bridge.stop.wait.return_value=False
             t.read_bill=Mock(side_effect=[Bill(300,n,count,2*n,n*2000,True) for n in range(count,0,-1)])
             t.pay_and_verify=Mock(return_value=300-cost)
             with patch('affairs.click720') as click:
@@ -170,10 +219,21 @@ class Roam(unittest.TestCase):
                 self.assertEqual(click.call_count,1+max(count-15,0))
                 self.assertEqual(t.pay_and_verify.call_args.args[0].cost,cost)
 
+    def test_peak_adjustment_honors_stop_before_any_debit(self):
+        t=Affairs(Mock(),Mock(),Mock(),Plan('peak',1,10,True),Mock())
+        t.bridge.stop.wait.return_value=True
+        t.read_bill=Mock(return_value=Bill(80,6,8,12,12000,True))
+        t.pay_and_verify=Mock()
+        with patch('affairs.click720') as click,self.assertRaises(core.AbortRequested):
+            t.collect()
+        self.assertEqual([c.args[1:] for c in click.call_args_list],[(530,350)])
+        t.pay_and_verify.assert_not_called()
+
     def test_exact_peak_bill(self):
         for mode,n,b in [('peak',2,10),('daily',1,10),('peak',1,20)]:
             with self.assertRaises(ValueError):Plan(mode,n,b,True)
         t=Affairs(Mock(),Mock(),Mock(),Plan('peak',1,10,True),Mock())
+        t.bridge.stop.wait.return_value=False
         self.assertEqual(t.minimum,10)
         t.read_bill=Mock(side_effect=[Bill(80,n,8,2*n,n*2000,True) for n in (8,7,6,5)])
         with patch('affairs.click720') as click,patch('affairs.color720'),patch('affairs.gray720'), \

@@ -30,7 +30,7 @@ def notes_by_version(path):
     tag=None
     for line in lines:
         if line.startswith('## '):
-            match=re.match(r'## OK-SP (v\d+\.\d+\.\d+)\b',line)
+            match=re.match(r'## OK-SP (v\d+\.\d+\.\d+(?:\.dev\d+)?)(?=\s|$)',line)
             tag=match.group(1) if match else None
         elif tag and line.startswith('- '):
             entries.setdefault(tag,[]).append(line[2:].replace('**','').replace('`',''))
@@ -161,9 +161,9 @@ def build_about(p,edition,version=None,releases=None):
                         body_text='•  '+i18n.t('当前从源码运行。请在下拉列表中选择要查看的版本。')
                     else:
                         head=i18n.t('当前源码版本 {version} 还没打版本 tag，以下为最新 {latest} 的更新说明：',version=tag,latest=marker)
-                        body_text='\n'.join('•  '+s for s in [head,*entries.get(marker,[])])
+                        body_text='\n'.join('•  '+i18n.t(s) for s in [head,*entries.get(marker,[])])
                 elif tag in entries:
-                    body_text='\n'.join('•  '+s for s in entries.get(tag,[]))
+                    body_text='\n'.join('•  '+i18n.t(s) for s in entries.get(tag,[]))
                 else:
                     body_text=i18n.t('暂无本地说明，可前往发布页查看。')
             p.history_text.setText(body_text)
@@ -197,7 +197,7 @@ def build_about(p,edition,version=None,releases=None):
             heading(f'更新成功  {previous} → {version}')
             changes=box()
             notes=pyappify.get_update_notes() or entries.get(version,[])
-            changes.addWidget(label('\n'.join(notes) or i18n.t('已切换到当前版本。'),13,wrap=True,tr=False))
+            changes.addWidget(label('\n'.join(i18n.t(s) for s in notes) or i18n.t('已切换到当前版本。'),13,wrap=True,tr=False))
     else:
         heading('本地版本')
         info=box()

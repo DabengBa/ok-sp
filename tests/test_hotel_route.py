@@ -116,46 +116,11 @@ class TestRoute(unittest.TestCase):
         g=draw('recast','recast_hint')
         g[646:670,1066:1106]=220
         put(g,'recast_ok')
-        self.assertFalse(self.action(g,'recast'))
+        self.assertFalse(self.action(g,'cards'))
         put(g,'recast_arrow')
         self.assertFalse(self.action(g,'shop'))
-        self.assertEqual(self.action(g,'recast'),[('click',(2290,1318))])
-        self.assertFalse(self.action(g,'recast'))
-
-    def test_recast_classified_and_reset_across_rooms(self):
-        from hotel import CARD_TITLES, room, selecting
-        g=draw('recast','recast_hint','recast_arrow')
-        g[646:670,1066:1106]=220
-        put(g,'recast_ok')
-        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        stage=room(g)
-        self.assertEqual(stage,'recast')
-        reader=Mock()
-        reader.words.return_value=[('催化剂重塑',80,40)]
-        self.assertEqual(CARD_TITLES[selecting(reader,img)],'recast')
-        self.assertEqual(self.action(g,stage),[('click',(2290,1318))])
-        self.assertFalse(self.action(g,stage))
-        self.route.observe(img,g,'doors',self.clock+.2)
-        self.assertEqual(self.action(g,stage),[('click',(2290,1318))])
-
-    def test_recast_ocr_override_and_shifted_confirm_button(self):
-        from hotel import room_objective
-        from hotel_route import recast_confirm_point
-        g=draw('recast','recast_arrow')
-        # Shift recast_ok up by 6px (outside the default +-4px match ROI).
-        g[640:664,1066:1106]=220
-        put(g,'recast_ok',0,-6)
-        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        reader=Mock()
-        reader.words.return_value=[('催化剂重塑',114,43)]
-        with patch('hotel.room',return_value='cards'):
-            self.assertEqual(room_objective(g,reader,img),'recast')
-        self.assertEqual(recast_confirm_point(g),(1145,653))
-        self.assertEqual(self.action(g,'recast'),[('click',(2290,1306))])
-        # Dimmed button must not click.
-        g_dim=g.copy()
-        g_dim[640:664,1066:1106]=100
-        self.assertIsNone(recast_confirm_point(g_dim))
+        self.assertEqual(self.action(g,'cards'),[('click',(2290,1318))])
+        self.assertFalse(self.action(g,'cards'))
 
     def test_background_hotel_setup_and_room_actions(self):
         from worker import Worker
@@ -218,8 +183,8 @@ class TestRoute(unittest.TestCase):
     def test_recast_wait_also_times_out(self):
         g=draw('recast','recast_hint')
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        self.assertIn('等待重塑结束',self.route.observe(img,g,'recast',0).label)
-        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'recast',3.0).label)
+        self.assertIn('等待重塑结束',self.route.observe(img,g,'cards',0).label)
+        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',3.0).label)
 
     def test_ignored_key_rechecks_then_clicks_card_not_refresh_or_disabled_confirm(self):
         for bg in (False,True):
@@ -470,6 +435,9 @@ class HotelRecovery(unittest.TestCase):
             g=draw('floor3')
             g[230:430,820:1210]=95
             def observe(t,prompt='恢复生命值'):
+                # Live avatar animation, static side walls. A duplicated WGC
+                # frame cannot authorize a strafe or a backward correction.
+                g[285:350,550:610]=40+int(t*100)%120
                 self.reader.words.side_effect=lambda img,x,*_: (
                     [('10/12',61,111)] if x==19 else [(prompt,742,376)] if x==640 else [])
                 return r.observe(self.img,g,'doors',t,self.reader).action
@@ -596,17 +564,35 @@ class HotelRecovery(unittest.TestCase):
 
     def test_vendor_is_not_a_door_until_next_room(self):
         r=self.hotel.route
+        r.background=True
+        rng=np.random.default_rng(10)
+        frame=cv2.resize(rng.integers(12,160,(180,320),dtype=np.uint8),(1280,720))
+        def see(t,shift=0):
+            g=np.roll(frame,shift,axis=1)
+            return r.observe(cv2.cvtColor(g,cv2.COLOR_GRAY2BGR),g,'doors',t,self.reader)
         self.reader.words.side_effect=lambda img,x,*_: ([('10/12',61,111)] if x==19 else [('恢复生命值',200,280)])
         with patch('hotel_route.doorway',return_value=('supply',610,160)) as marker:
-            for t in (0.,.4):s=r.observe(self.img,self.g,'doors',t,self.reader)
+            for t in (0.,.4):s=see(t)
             self.assertEqual(s.action,'turn_right')
             self.assertTrue(r.inside_shop)
-            self.reader.words.return_value=[]
             self.reader.words.side_effect=lambda img,x,*_: [('11/12',60,111)] if x==19 else []
             marker.return_value=('final',610,160)
-            for t in (1.,1.4):s=r.observe(self.img,self.g,'doors',t,self.reader)
+            for t in (1.,1.4):self.assertFalse(see(t).action)
+            self.assertTrue(r.inside_shop)
+            self.assertEqual(r.confirmed_room,(10,12))
+            self.reader.words.side_effect=lambda img,x,*_: [('10/12',60,111)] if x==19 else []
+            marker.return_value=('normal',580,145)
+            self.assertFalse(see(2.).action)
+            self.assertEqual(see(2.4).action,'walk')
+            self.assertTrue(r.record('walk',2.4))
+            self.reader.words.side_effect=lambda img,x,*_: [('11/12',60,111)] if x==19 else []
+            marker.return_value=('final',610,160)
+            self.assertFalse(see(3.,60).action)
+            self.assertTrue(r.inside_shop)
+            s=see(3.4,78)
             self.assertEqual(s.action,'walk')
             self.assertFalse(r.inside_shop)
+            self.assertEqual(r.confirmed_room,(11,12))
 
     def test_claim_prompt_vetoes_even_a_false_start_match(self):
         with patch('hotel.room',return_value='start'),patch('daily_vision.prompt',return_value=True):
@@ -661,6 +647,44 @@ class HotelRecovery(unittest.TestCase):
         kind,x,y=doorway(cv2.cvtColor(g,cv2.COLOR_GRAY2BGR),g)
         self.assertEqual(kind,'supply')
         self.assertLessEqual(max(abs(x-386),abs(y-134)),2)
+
+    def test_oblique_shop_caption_vetoes_sword_fallback_at_same_crest(self):
+        # The blue shop crest also triggered the hard template at .737, two
+        # pixels above the real crest. Do not apply colour priority first.
+        from hotel_route import doorway, battle_caption, supply_caption
+        g=draw()
+        g[163:183,500:520]=cv2.resize(T['supply'],(20,20))
+        g[186:203,486:534]=cv2.resize(T['supply_text'],(48,17))
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        img[163:183,500:520,2]//=2
+        self.assertIsNone(battle_caption(g,510,171,22))
+        self.assertTrue(supply_caption(g,510,171,22))
+        sword=('hard',np.empty((22,22)),.737,484,160)
+        shop=('supply',np.empty((20,20)),.730,485,163)
+        with patch('hotel_route.marker_hits',side_effect=[[sword],[shop]]), \
+                patch('hotel_route.distant_battle',return_value=None):
+            self.assertEqual(doorway(img,g),('supply',510,173))
+        # A veto alone must never create a doorway.
+        with patch('hotel_route.marker_hits',side_effect=[[sword],[]]), \
+                patch('hotel_route.distant_battle',return_value=None), \
+                patch('hotel_route.supply_door',return_value=None):
+            self.assertIsNone(doorway(img,g))
+
+    def test_separate_sword_remains_available_beside_shop(self):
+        from hotel_route import doorway
+        g=draw()
+        for x in (510,795):
+            g[160:182,x-11:x+11]=230
+            g[186:192,x-10:x+10]=245
+        g[186:203,486:534]=cv2.resize(T['supply_text'],(48,17))
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        img[160:182,:,2]//=2
+        swords=[('hard',np.empty((22,22)),q,x-26,160) for x,q in ((510,.78),(795,.75))]
+        shop=('supply',np.empty((22,22)),.82,484,160)
+        others=[]
+        with patch('hotel_route.marker_hits',side_effect=[swords,[shop]]):
+            self.assertEqual(doorway(img,g,alternatives=others),('hard',795,171))
+        self.assertEqual(others,[('supply',510,171)])
 
     def test_noisy_shop_text_needs_strong_crest_and_strict_alignment(self):
         from hotel_route import supply_caption
@@ -1052,6 +1076,21 @@ class HotelRecovery(unittest.TestCase):
         r.back_steps=3
         for t in (2.,2.25):s=r.observe(self.img,draw('floor3'),'doors',t)
         self.assertEqual((s.action,r.pending),('left','bypass'))
+
+    def test_background_door_crest_jitter_uses_one_lateral_lane(self):
+        # In the same recording, takeover 250 ms later changed 512 to 495.
+        # Both markers fall in the planner's centre lane.
+        for x,expected in [(512,'right'),(495,'right'),(489,'right'),(561,'right'),
+                           (484,'left'),(566,'right')]:
+            with self.subTest(x=x),patch('hotel_route.threshold_center',return_value=None):
+                r=Route()
+                r.background=True
+                r.floor=6
+                r.recover_at=1.5
+                r.approach_x=x
+                r.back_steps=3
+                for t in (2.,2.25):s=r.observe(self.img,draw('floor6'),'doors',t)
+                self.assertEqual((s.action,r.pending),(expected,'bypass'))
 
     def test_reposition_budget_at_last_threshold_is_bounded(self):
         r=self.hotel.route
@@ -1642,10 +1681,10 @@ class HotelSetupTests(unittest.TestCase):
             open_tile(route,next(iter(F2)))
         self.assertEqual([c.args[1] for c in route.send.call_args_list],[tab,tab,tile,tile])
         route.reset_mock()
-        route.stable.side_effect=[(),tile,tile,tile]
+        route.stable.side_effect=[(),tile,tile,tile,True]
         with patch('hotel_entry.dv.navigation',return_value=next(iter(F2))):
-            with self.assertRaisesRegex(RuntimeError,'停止点击'):
-                open_tile(route,next(iter(F2)))
+            open_tile(route,next(iter(F2)))
+        self.assertIn('停止点击',route.stable.call_args.args[1])
         self.assertEqual(route.send.call_count,3)
 
     def test_desk_requires_both_key_and_correct_hotel(self):
@@ -1882,7 +1921,9 @@ class HotelRewards(unittest.TestCase):
                 self.hotel.record(seen,i+.3)
             self.frame('doors',2)
             self.frame('doors',13)
-            self.assertEqual(self.frame('doors',13.3).action,'menu')
+            self.assertFalse(self.frame('doors',13.3).action)
+            self.img[295:359,490:555]=40
+            self.assertEqual(self.frame('doors',13.6).action,'menu')
             self.assertNotEqual(self.frame('finish',14).action,'menu')
 
     def test_final_chest_marker_obscured_only_two_sidesteps_without_prompt(self):

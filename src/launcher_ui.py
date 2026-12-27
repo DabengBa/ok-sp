@@ -57,7 +57,7 @@ class LauncherDialog(QDialog):
         head.addWidget(Glyph(Icon.GAME,'manual',23))
         head.addWidget(label('选择《白银之城》官方启动器',19,True),1)
         body.addLayout(head)
-        body.addWidget(caption('国服和国际服均可选 Launcher.exe，也可选择下方对应的版本程序。游戏内请使用简体中文。'))
+        body.addWidget(caption('国服和国际服均可选 Launcher.exe 或下方对应的版本程序。游戏内建议使用简体中文。英文仅支持部分登录、剧情和任务界面。'))
         card=surface()
         body.addWidget(card)
         box=layout(card,margins=(15,13,15,14),gap=8)
@@ -91,7 +91,7 @@ class LauncherDialog(QDialog):
         self.reason=official_error(path)
         self.path=path if not self.reason else ''
         self.source.setText(launcher_prefix(self.path)+i18n.t(source) if self.path else i18n.t('请选择启动器'))
-        self.location.setText(self.path or (i18n.translate_event(self.reason) if path else i18n.t('没有找到可用的官方启动器。')))
+        self.location.setText(self.path or (i18n.t(self.reason) if path else i18n.t('没有找到可用的官方启动器。')))
         self.location.setToolTip(self.path)
         self.confirm.setEnabled(bool(self.path))
         self.error.hide()
@@ -108,7 +108,7 @@ class LauncherDialog(QDialog):
         self.confirm.setEnabled(False)
         target=path if path is not None else (self.path or getattr(self,'attempted',''))
         reason=official_error(target)
-        self.error.setText(i18n.t('无法核对官方启动器文件：{reason}',reason=reason) if reason
+        self.error.setText(i18n.t('无法核对官方启动器文件：{reason}',reason=i18n.t(reason)) if reason
                            else i18n.t('无法核对官方启动器文件。请选择国服或国际服的官方启动器。'))
         self.error.show()
 

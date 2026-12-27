@@ -9,6 +9,7 @@ import numpy as np
 from PySide6.QtWidgets import QMessageBox
 import queue_handoff as handoff
 from task_plan import Journal,command,TASKS
+from queue_ledger import BY_BALANCE
 from tests import test_task_plan
 
 
@@ -230,6 +231,127 @@ class Flow(unittest.TestCase):
             self.assertIsNone(q.handoff)
             return new.call_args.args
 
+    def unpaid_game(self,*,enabled=True,following=True,already_lost=False):
+        from tests.test_vine_takeover import Run,screen
+        q,p=self.q,self.p
+        p.vine_enter.setChecked(True)
+        p.vine_claim.setChecked(False)
+        p.vine_rounds.setValue(1)
+        q.j.order=['vine','coffee'] if following else ['vine']
+        q.j.skip_vine_loss=enabled
+        self.assertTrue(q.start())
+        self.assertTrue(p.vine_active)
+        frames=[] if already_lost else [screen('begin','foe')]
+        game=Run(*frames,screen('loss','loss_continue'),rounds=1)
+        game.ledger=q.ledger
+        game.v.words.return_value=[('回合6/14',600,260)]
+        message=game.run()
+        self.assertIn('保留结算页',message)
+        return message
+
+    def test_only_current_unpaid_defeat_can_reach_permitted_handoff(self):
+        q,p=self.q,self.p
+        text=self.unpaid_game()
+        self.assertTrue(q.ledger.can_exit_vine_loss(text))
+        p.coffee_done(text)
+        self.assertEqual((q.j.active,q.j.exit_from,q.j.pending),('','vine',['coffee']))
+        self.assertEqual(q.j.cycles.history[-1][4],'跳过')
+        self.assertEqual(Journal(q.j.path.parent).pending,['coffee'])
+        self.locate.return_value=42
+        with patch('automation_ui.Handoff') as new:
+            q.transfer(42)
+            new.return_value.thread.start.assert_called_once()
+            self.assertIs(new.return_value.skip_vine_loss,True)
+            self.assertFalse(p.brewing)
+            q.interrupt()
+            self.assertFalse(q.vine_loss_exit)
+
+    def test_without_consent_vine_loss_pauses_before_handoff(self):
+        self.p.coffee_done(self.unpaid_game(enabled=False))
+        self.assertFalse(self.q.running)
+        self.assertEqual(self.q.j.active,'vine')
+        self.assertEqual(self.q.j.pending,['vine','coffee'])
+
+    def test_lone_vine_task_never_discards_results(self):
+        self.p.coffee_done(self.unpaid_game(following=False))
+        self.assertFalse(self.q.running or self.q.vine_loss_exit)
+        self.assertEqual(self.q.j.pending,['vine'])
+
+    def test_prior_defeat_or_error_cannot_authorize_handoff(self):
+        text=self.unpaid_game(already_lost=True)
+        self.assertFalse(self.q.ledger.can_exit_vine_loss(text))
+        self.p.coffee_done(text)
+        self.assertEqual(self.q.j.active,'vine')
+        self.assertFalse(self.q.running)
+
+    def test_unpaid_loss_never_overrides_stop_or_a_changed_message(self):
+        text=self.unpaid_game()
+        self.assertFalse(self.q.ledger.can_exit_vine_loss('事务停止 · '+text))
+        self.p.coffee.stop.set()
+        self.p.coffee_done(text)
+        self.assertEqual(self.q.j.active,'vine')
+        self.assertFalse(self.q.running or self.q.vine_loss_exit)
+
+    def test_manager_cannot_count_the_same_defeat_twice_or_claim_success(self):
+        from tests.test_vine_takeover import Run,screen
+        q,p=self.q,self.p
+        p.vine_claim.setChecked(False)
+        p.vine_retry.setChecked(False)
+        p.vine_rounds.setValue(3)
+        args=command('-t 4 -e --budget 0 --no-shop'.split())
+        q.command(args)
+        game=Run(screen('begin','foe'),screen('loss','loss_continue'),retry_loss=False,rounds=3)
+        game.ledger=q.ledger
+        p.coffee_done(game.run())
+        self.assertFalse(q.running)
+        self.assertEqual(game.ledger.rounds,1)
+        saved=Journal(q.j.path.parent)
+        self.assertTrue(saved.accounts.vine_loss_pending)
+        self.assertFalse(saved.can_resume_managed(args))
+        with self.assertRaisesRegex(ValueError,'失败奖励已保留'):
+            saved.accounts.open('vine',{'leisure':0})
+        q.command(args)
+        self.assertIn('核对后跳过',q.command_result)
+        q.resume()
+        self.assertEqual(self.coffee.call_count,1)
+        self.assertFalse(q.running)
+        q.skip()
+        self.assertFalse(q.j.active or q.j.pending or q.j.accounts.vine_loss_pending)
+
+    def test_single_round_defeat_survives_manager_relaunch(self):
+        j=self.q.j
+        j.begin('vine',managed_free=True)
+        j.dispatch()
+        ledger=j.accounts.open('vine',{'leisure':0},dict(mode='repeat',rounds=1))
+        with patch.object(j,'save',wraps=j.save) as save:
+            ledger.checkpoint('完成第1局',vine_loss=True)
+            save.assert_called_once_with()
+        restored=Journal(j.path.parent)
+        self.assertTrue(restored.accounts.vine_loss_pending)
+        self.assertFalse(restored.can_resume_managed(command('-t 4 -e --budget 0'.split())))
+        self.assertFalse(restored.blocked)
+
+    def test_approved_retry_releases_hold_only_on_next_game(self):
+        from tests.test_vine_takeover import Run,screen
+        j=self.q.j
+        j.begin('vine')
+        j.dispatch()
+        ledger=j.accounts.open('vine',{'leisure':0},dict(mode='repeat',rounds=2))
+        options=screen('loss','loss_again','loss_reward','chest')
+        game=Run(screen('begin','foe'),options,screen('begin','foe'),options,rounds=2)
+        game.ledger=ledger
+        seen=[]
+        click=game.click
+        def record(*args,**kw):
+            seen.append(Journal(j.path.parent).accounts.vine_loss_pending)
+            click(*args,**kw)
+        game.click=record
+        msg=game.run()
+        self.assertEqual(seen,[False,True,False])
+        self.assertTrue(ledger.can_exit_vine_loss(msg))
+        self.assertTrue(Journal(j.path.parent).accounts.vine_loss_pending)
+        self.assertEqual(ledger.rounds,2)
+
     def test_paid_coffee_keeps_reserve_and_tracks_more_than_15_rounds(self):
         q,p=self.q,self.p
         q.j.order=['coffee']
@@ -239,7 +361,7 @@ class Flow(unittest.TestCase):
         p.cafe_reserve.setValue(30)
         self.assertTrue(q.start())
         plan=self.coffee.call_args.args[1]
-        self.assertEqual((plan.rounds,plan.reserve,plan.budget),(None,30,270))
+        self.assertEqual((plan.rounds,plan.reserve,plan.budget),(None,30,BY_BALANCE))
         q.ledger.checkpoint('完成第101局')
         self.assertEqual(q.ledger.rounds,101)
         self.assertEqual(Journal(q.j.path.parent).accounts.rows['coffee']['options']['reserve'],30)
@@ -254,9 +376,20 @@ class Flow(unittest.TestCase):
         self.assertTrue(q.start())
         plan=self.coffee.call_args.args[1]
         self.assertTrue(plan.auto_shares)
-        self.assertEqual((plan.budget,plan.max_starts),(300,60))
+        self.assertTrue(plan.until_empty)
+        self.assertIsNone(plan.max_starts)
+        self.assertEqual(q.ledger.caps['leisure'],BY_BALANCE)
         self.assertTrue(self.coffee.call_args.kwargs['mouse_guard'])
-        p.coffee_done('空闲行程剩余 2 点，不足 5 点，已停止 · 已开局 1 次 · 通关 1 次 · 消耗 10/300 点空闲行程')
+        p.coffee_done('空闲行程剩余 2 点，不足 5 点，已停止 · 已开局 1 次 · 通关 1 次 · 消耗 10 点空闲行程')
+
+    def test_paid_cli_vine_keeps_an_explicit_budget_above_old_bound(self):
+        q,p=self.q,self.p
+        self.assertTrue(q.start(cli=command(['--task=vine','--budget=550'])))
+        plan=self.coffee.call_args.args[1]
+        self.assertEqual((plan.budget,plan.max_starts),(550,110))
+        self.assertFalse(plan.until_empty)
+        self.assertEqual(q.ledger.caps['leisure'],550)
+        p.coffee_done('已用完体力预算')
 
     def test_toolbar_counts_only_waiting_tasks_and_excludes_handoff_time(self):
         p,q=self.p,self.q
@@ -270,6 +403,13 @@ class Flow(unittest.TestCase):
         with patch('app.time.monotonic',return_value=q.attempt[1]+65):
             p.refresh_power()
         self.assertEqual(p.elapsed_label.text(),'01:05')
+        # A fresh Windows runner may have an uptime near the next binary
+        # boundary. Keep real partial seconds floored, including right below it.
+        with patch.object(q,'attempt',('daily',63.2,q.attempt[2])):
+            for elapsed,label in ((64.999,'01:04'),(65,'01:05'),(3600,'01:00:00')):
+                with patch('app.time.monotonic',return_value=63.2+elapsed):
+                    p.refresh_elapsed()
+                    self.assertEqual(p.elapsed_label.text(),label)
         self.assertEqual(q.last_signal,last)
         p.entry_done('日常结束 · 共领奖 0 次')
         self.assertTrue(p.elapsed_label.isHidden())
@@ -411,6 +551,53 @@ class Flow(unittest.TestCase):
         p.entry_done('已停止')
         self.assertEqual(Journal(q.j.path.parent).accounts.rows['daily']['steps'],['estate'])
         self.assertFalse(q.running)
+
+    def test_only_verified_hotel_rechecks_renew_the_watchdog(self):
+        from time import monotonic
+        from hotel import Hotel
+        p,q=self.p,self.q
+        self.locate.return_value=42
+        q.j.order=['hotel']
+        q.start()
+        w=p.worker
+        h=w.run_hotel=Hotel(w.hotel_chest,w.hotel_checkout)
+        w.run_target=(42,(42,77,100))
+        q.ledger.checkpoint('已发起旅馆入住')
+        q.last_signal-=295
+        old=q.last_signal
+        with (patch('automation_ui.read_only',return_value=False),
+              patch.object(w.thread,'is_alive',return_value=True) as alive,
+              patch.object(w,'same_target',return_value=True),patch.object(w,'retry_pause')):
+            w.pause_hotel(w.version,'route','核对同一房间',h,q.ledger,42)
+            self.assertGreater(q.last_signal,old)
+            self.assertFalse(q.recent)
+            q.watchdog(42)
+            self.assertTrue(q.running and p.hotel_active)
+            q.last_signal-=1
+            last=q.last_signal
+            def beat(version=w.version,ledger=q.ledger,age=0):
+                w.hotel_retry.emit((version,ledger,w.run_target,monotonic()-age))
+                self.assertEqual(q.last_signal,last)
+            beat(version=w.version-1)
+            beat(ledger=object())
+            beat(age=301)
+            with patch.object(q.j.accounts,'pending',('hotel','energy',60)):
+                beat()
+            h.bill=(q.ledger,60)
+            beat()
+            h.bill=None
+            self.locate.return_value=0
+            beat()
+            self.locate.return_value=42
+            self.identity.side_effect=lambda hwnd:(hwnd,77,101)
+            beat()
+            self.identity.side_effect=lambda hwnd:(hwnd,77,100)
+            alive.return_value=False
+            beat()
+        q.last_signal-=301
+        q.watchdog(42)
+        self.assertFalse(q.running or p.hotel_active)
+        self.assertTrue(Journal(q.j.path.parent).accounts.rows['hotel']['steps'])
 
     def test_changed_window_cannot_start_next_task(self):
         q,p=self.q,self.p

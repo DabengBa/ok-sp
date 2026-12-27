@@ -9,7 +9,7 @@ step and returns a single key, or ``None`` to keep holding the attack.
 as it read just before our own cast, waits at most n seconds for it to fall,
 and runs the branch only when that fall was observed.
 """
-from combo_engine import DEFAULT_DROP, compile_combo
+from combo_engine import DEFAULT_DROP, WALK_KEYS, compile_combo
 
 # A script loops from its first step once the last one is done.
 POST_CAST=.55      # settle before the next key, as the adaptive policy does
@@ -47,7 +47,7 @@ class ComboAxis:
         self.combos={}
         self.errors={}
         for rid,text in (scripts or {}).items():
-            steps,error=compile_combo(text)
+            steps,error=compile_combo(text,rid=rid)
             if error:
                 # A broken script must never stop the fight. That role is left
                 # without one, so it just holds the attack.
@@ -57,11 +57,12 @@ class ComboAxis:
         # The entry script runs once, before any role script, which is how a
         # fixed opener such as "switch to slot 4" is expressed.
         entry_steps,entry_error=compile_combo(entry)
+        if entry_error:self.errors['entry']=entry_error
         self.entry=tuple(entry_steps) if entry_error is None else ()
         # A starting slot chosen in the settings page. It runs before the entry
         # script and works even when no role has a script, so the party always
         # opens from the slot the player picked. It is a synthetic switch step.
-        self.opener=int(opener) if isinstance(opener,int) and 1<=opener<=4 else 0
+        self.opener=int(opener) if type(opener) is int and 1<=opener<=4 else 0
         if self.opener:
             self.entry=(('switch',self.opener),)+self.entry
         self.entry_done=not self.entry
@@ -79,6 +80,8 @@ class ComboAxis:
         self.reason=''
         self.lit=None
         self.tried=set()
+        self.uncertain=set()
+        self.dim=set()
         self.step=0
         self.rounds=0
         self.stack=[]
@@ -86,7 +89,6 @@ class ComboAxis:
         self.pre_cast=None
         self.wait_until=0.
         self.attack_until=0.
-        self.hold_until=0.
         self._until_round=-1.
         self._loops=0
         self.resource=None
@@ -95,15 +97,17 @@ class ComboAxis:
         # The on-field character's own resource bar, and whose bar it is.
         self.slot_meter=None
         self.slot_rid=None
+        self.slots={}
+        self.timed=None
+        self.hold_span=10.
+        self.until_watch=None
+        self._ack=None
         # Keys this script is holding right now. Each entry is a move name that
         # releases it, so a failed frame can undo them without guessing.
         self.held={}
         # Moves the driver still has to send to release a hold. Set when a step
         # ends or the party changes, read and cleared on the next frame.
         self.pending_release=()
-        self.tap_until=0.
-        self.tap_move=''
-        self.walk_until=0.
         # A switch animation washes the skill icons out and they fade back in.
         # Until this moment the icons are not trustworthy, so a condition that
         # reads "not lit" keeps waiting instead of skipping its branch.
@@ -130,7 +134,7 @@ class ComboAxis:
         """
         moves=tuple(self.held.values())
         self.held.clear()
-        self.walk_until=0.
+        self.timed=None
         return moves
 
     def interrupt(self,now):
@@ -138,8 +142,14 @@ class ComboAxis:
         self.count=0
         self.resume=now+.35
         self.lit=None
+        self.dim.clear()
         self.wait_until=0.
-        self.tap_until=0.
+        self.pre_cast=self.until_watch=None
+        self.pending_release=self.release_held()
+        self._ack=None
+        if any(frame.phase=='spend' for frame in self.stack):
+            self.stack.clear()
+            self._advance()
 
     def defend(self,now):
         self.defended_at=now
@@ -149,22 +159,51 @@ class ComboAxis:
         age=self.defended_at-self.entered
         return self.grace if age>=0 and start-.35<=age<=end+self.grace else 0.
 
-    def hold_expired(self,now):
-        return bool(self.hold_until and now>=self.hold_until)
+    def _timed(self,key,seconds,*,advance=True):
+        # The driver posts just one edge and returns immediately, so defense
+        # can preempt any duration (including E on a non-first party slot).
+        if key in self.held or (self.slot,key) in self.uncertain:
+            if advance:self._advance()
+            return 'idle'
+        press,release={'L':('trial_mdown','trial_mup'),'R':('trial_rdown','trial_rup')}.get(
+            key,('trial_down:'+key,'trial_up:'+key))
+        self.hold_span=max(.01,seconds)
+        self._ack=(key,press,release,advance)
+        return press
 
-    def hold_done(self,now):
-        self.hold_until=0.
-        self._advance()
-        return '长按已松开'
+    def rejected(self):
+        # A key-down rejected by the guard cannot arm a timer or a release.
+        self._ack=None
 
-    def sent(self,now,key):
+    def sent(self,now,key,*,uncertain=False):
         self.sent_at=now
+        if key.isdigit():
+            # A proposed switch can still lose to a guard or stale capture.
+            # Only an actual key-down starts the slot verification window.
+            self.retries=self.retries+1 if self.target==int(key) else 0
+            self.target=int(key)
+            self.retry_at=now+1.7
+            return
+        if self._ack and key==self._ack[1]:
+            name,_,release,advance=self._ack
+            self._ack=None
+            if advance is None:
+                if release:self.held[name]=release
+                else:self.held.pop(name,None)
+                self._advance()
+                return
+            if release:
+                self.timed=(now+self.hold_span,name,release)
+                self.held[name]=release
+            if advance:self._advance()
+            key=name
         if key in ('E','Q'):
+            if uncertain:self.uncertain.add((self.slot,key))
             self.tried.add(key)
             # Freeze every bar as it read before this cast, so the spend
             # trigger still sees the fall even though the next frame is 0.55 s
             # later. It is the slot meters: those are what a cast drains.
-            self.pre_cast=(now,dict(self.slots))
+            self.pre_cast=(now,{**self.slots,None:self.slot_meter})
 
     def sample_resource(self,img,slot,now):
         """Read the meters for the role whose script is running.
@@ -175,7 +214,7 @@ class ComboAxis:
         read and kept by name. ``self.slot_meter`` stays the role's primary bar,
         which is what a script without an explicit slot name sees.
         """
-        from combat_resources import (reactor, reactor_level, slot_meter,
+        from combat_resources import (reactor, reactor_state, slot_meter,
                                       slot_names)
         reading=reactor(img)
         if reading is None:
@@ -184,19 +223,12 @@ class ComboAxis:
             self.resource_level=None
         else:
             self.resource,self.resource_full=reading
-            self.resource_level=reactor_level(img)
+            self.resource_level=reactor_state(reading)
         rid=self.roster[slot-1] if slot and 0<slot<=len(self.roster) else None
         self.slot_rid=rid
-        self.slot_meter=slot_meter(img,rid)
-        # Every bar this role has, by name, for a script that asks for one.
-        self.slots={}
-        for name in slot_names(rid):
-            value=slot_meter(img,rid,name)
-            if value is not None:
-                self.slots[name]=value
-        # Which name the script asked for, set when the step is read.
-        self.slot_name=None
-        self.slot_value=self.slot_meter
+        names=slot_names(rid)
+        self.slots={name:slot_meter(img,rid,name) for name in names}
+        self.slot_meter=self.slots[names[0]] if names else None
 
     def slot_reading(self,name=None):
         """The percent of one bar, by name, or the role's primary bar.
@@ -210,6 +242,19 @@ class ComboAxis:
 
     def observe(self,now,slot,e_visible,q_visible):
         self.reason=''
+        self.hold_span=10.
+        # Losing focus after key-down does not prove a miss. A later loop
+        # must see this slot's icon go dark twice before it can cast again.
+        if self.uncertain:
+            if (not slot or slot!=self.slot or slot!=self.candidate or self.target
+                    or now<max(self.resume,self.settle_until)):
+                self.dim.clear()
+            else:
+                dark={(slot,k) for k,lit in (('E',e_visible),('Q',q_visible)) if not lit}
+                self.uncertain-=self.dim & dark
+                self.dim=dark & self.uncertain
+            e_visible=e_visible and (slot,'E') not in self.uncertain
+            q_visible=q_visible and (slot,'Q') not in self.uncertain
         if self.fallback:
             return
         if not slot or slot!=self.candidate:
@@ -230,8 +275,6 @@ class ComboAxis:
                 if self.retries>=2:
                     self.fallback=True
                     return
-                self.retries+=1
-                self.retry_at=now+1.7
                 return str(self.target)
             else:
                 # An unplanned handoff rebases without counting a switch.
@@ -239,6 +282,7 @@ class ComboAxis:
         if slot!=self.slot:
             self.slot=slot
             self.entered=now
+            self.pre_cast=self.until_watch=None
             self.tried.clear()
             # The party changed, so the skill icons are about to be washed out
             # white by the switch animation and fade back in. Until then a dark
@@ -249,17 +293,18 @@ class ComboAxis:
             if self.entry_done:
                 self.step=0
             self.stack.clear()
-            self.wait_until=self.attack_until=self.hold_until=0.
+            self.wait_until=self.attack_until=0.
             # A hold belongs to the step that started it. A switch ends it.
             self.pending_release=self.release_held()
             self.lit=None
             return
-        key=self.decide(now,slot,e_visible,q_visible)
-        if key and key.isdigit():
-            self.target=int(key)
-            self.retries=0
-            self.retry_at=now+1.7
-        return key
+        if self.timed:
+            deadline,name,move=self.timed
+            if now<deadline:return 'idle'
+            self.timed=None
+            self.held.pop(name,None)
+            return move
+        return self.decide(now,slot,e_visible,q_visible)
 
     # --- program counter ---
     def _steps(self):
@@ -270,6 +315,7 @@ class ComboAxis:
     def _advance(self):
         """Move past the current step, unwinding finished branches."""
         self._loops=0
+        self.until_watch=None
         self._until_round=-1.
         self.key_wait=0.
         if self.stack:
@@ -288,6 +334,7 @@ class ComboAxis:
                 self.step=0
                 self.tried.clear()
                 self.reason='入场动作完成'
+                if self.held and not self.timed:self.pending_release=self.release_held()
             return
         steps=self.combos.get(self.roster[self.slot-1]) if self.slot else None
         if not steps:
@@ -297,6 +344,7 @@ class ComboAxis:
             self.step=0
             self.rounds+=1
             self.tried.clear()
+            if self.held and not self.timed:self.pending_release=self.release_held()
 
     def _current(self):
         """The step to run now, or None when there is nothing to do."""
@@ -392,8 +440,9 @@ class ComboAxis:
             if condition[0]=='spend':
                 # condition: ('spend', window, drop, slot name or None)
                 name=condition[3] if len(condition)>3 else None
-                self.stack.append(_Frame(step[2],condition[1],condition[2],
-                                         self._baseline(now,name),name))
+                watch=_Frame(step[2],condition[1],condition[2],self._baseline(now,name),name)
+                watch.armed_at=now
+                self.stack.append(watch)
                 self.reason='等待资源条下降' if name is None else f'等待 {name} 下降'
                 return 'idle'
             if condition[0]=='level':
@@ -470,28 +519,22 @@ class ComboAxis:
             self._advance()
             return KEEP
         if kind=='hold':
-            if self.hold_until==0.:
-                self.hold_until=now+step[2]
-                self.reason='长按 E'
-                return 'holdE'
             self.reason='长按 E'
-            return 'idle'
+            return self._timed('E',step[2])
         if kind=='keyhold':
             return self._keyhold(step,now)
         if kind=='mousehold':
             return self._mousehold(step,now)
         if kind=='tap':
-            return self._tap(step,now)
+            self.reason=step[1]
+            return self._timed(step[1][0].upper(),step[2])
         if kind=='press':
             self.reason=step[1]
-            self._advance()
-            return step[1]
+            return self._timed('SPACE' if step[1]=='jump' else 'E',.06)
         if kind=='walk':
-            # The dispatcher holds the direction key for the full duration, so
-            # this step is one frame: ask, then move on.
+            key=next(k for k,v in WALK_KEYS.items() if v==step[1])
             self.reason='移动'
-            self._advance()
-            return f'{step[1]}:{step[2]:g}'
+            return self._timed(key,step[2])
         if kind=='key':
             name=step[1]
             if name in self.tried:
@@ -517,65 +560,32 @@ class ComboAxis:
                 self.reason=f'{name} 一直未亮，跳过'
                 self._advance()
                 return KEEP
-            self.reason='技能连续两帧可用'
-            self._advance()
+            self.reason='技能图标可用'
+            if step[2]:return self._timed(name,step[2])
+            # Unlike a timed edge the dispatcher owns both down and up.
+            # Keep the current branch until it reports a press.
+            self._ack=(name,name,None,True)
             return name
         self.reason='未知步骤'
         self._advance()
         return KEEP
 
-    def _keyhold(self,step,now):
-        """Press or release a named key. A press is remembered until it is undone."""
-        _,name,key=step
-        down=name=='keydown'
-        move=f'trial_down:{key}' if down else f'trial_up:{key}'
-        undo=f'trial_up:{key}'
-        if down:
-            if key in self.held:
-                # Already held. Pressing again would fire a stray repeat.
-                self._advance()
-                return KEEP
-            self.held[key]=undo
-            self.reason=f'按住 {key}'
+    def _manual(self,key,down,press,release):
+        # Arm no release until the guard confirms that a press left the app.
+        if down==(key in self.held):
             self._advance()
-            return move
-        self.held.pop(key,None)
-        self.reason=f'松开 {key}'
-        self._advance()
+            return KEEP
+        move=press if down else release
+        self.reason=('按住 ' if down else '松开 ')+('左键' if key=='L' else key)
+        self._ack=(key,move,release if down else None,None)
         return move
 
-    def _mousehold(self,step,now):
-        """Press or release the left button."""
-        down=step[1]=='mousedown'
-        if down:
-            if 'L' in self.held:
-                self._advance()
-                return KEEP
-            self.held['L']='trial_mup'
-            self.reason='按住左键'
-            self._advance()
-            return 'trial_mdown'
-        self.held.pop('L',None)
-        self.reason='松开左键'
-        self._advance()
-        return 'trial_mup'
+    def _keyhold(self,step,now):
+        _,name,key=step
+        return self._manual(key,name=='keydown',f'trial_down:{key}',f'trial_up:{key}')
 
-    def _tap(self,step,now):
-        """A click or hold held for a fixed time, then released."""
-        _,name,duration=step
-        if self.tap_until==0.:
-            self.tap_until=now+duration
-            self.tap_move=name
-            self.reason=name
-            self._advance()
-            return name
-        if now<self.tap_until:
-            self.reason=name
-            return 'idle'
-        self.tap_until=0.
-        self.tap_move=''
-        self._advance()
-        return KEEP
+    def _mousehold(self,step,now):
+        return self._manual('L',step[1]=='mousedown','trial_mdown','trial_mup')
 
     def _until(self,step,now,e_visible,q_visible):
         """Repeat a key until the condition holds, or the loop budget runs out.
@@ -586,11 +596,27 @@ class ComboAxis:
         two-frame icon check advance the outer program counter.
         """
         condition,branch=step[1],step[2]
+        if ((condition[0] in ('slot','spend') and self.slot_reading(condition[-1]) is None)
+                or (condition[0]=='level' and self.resource_level is None)):
+            self.reason='资源不可读，跳过循环'
+            self._advance()
+            return 'idle'
+        if condition[0]=='spend':
+            if self.until_watch is None:
+                name=condition[3]
+                self.until_watch=_Frame((),condition[1],condition[2],self._baseline(now,name),name)
+                self.until_watch.armed_at=now
+            if now-self.until_watch.armed_at>=self.until_watch.window:
+                self.reason='资源未下降，结束循环'
+                self._advance()
+                return KEEP
         if self._satisfied(condition,now,e_visible,q_visible):
             self.reason='条件已满足，结束循环'
             self._until_round=-1.
             self._advance()
             return KEEP
+        if self.attack_until and now<self.attack_until:return None
+        self.attack_until=0.
         if now<self._until_round:
             self.reason='循环等待下一次按键'
             return 'idle'
@@ -608,13 +634,15 @@ class ComboAxis:
                 self.reason=f'循环等待 {name} 亮起'
                 return 'idle'
             self.reason=f'循环第 {self._loops} 次'
-            return name
+            return self._timed(name,inner[2],advance=False) if inner[2] else name
         if inner[0]=='hold':
-            self.hold_until=now+inner[2]
             self.reason='循环内长按'
-            return 'holdE'
+            return self._timed('E',inner[2],advance=False)
+        if inner[0]=='tap':
+            return self._timed(inner[1][0].upper(),inner[2],advance=False)
         self.reason='循环内长按普攻'
-        return 'idle'
+        self.attack_until=now+inner[1]
+        return None
 
     def _satisfied(self,condition,now,e_visible,q_visible):
         if condition[0]=='level':
@@ -629,6 +657,6 @@ class ComboAxis:
         if condition[0]=='key':
             return e_visible if condition[1]=='E' else q_visible
         if condition[0]=='spend':
-            frame=self.stack[-1] if self.stack else None
+            frame=self.until_watch
             return bool(frame is not None and self._spent(frame,frame.slot))
         return False

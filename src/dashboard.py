@@ -121,8 +121,6 @@ def trigger_pages(p,cfg):
                     with QSignalBlocker(select):select.setCurrentIndex(0)
                 with QSignalBlocker(p.hotel_budget):
                     p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
-                with QSignalBlocker(p.hotel_single_room_runs):
-                    p.hotel_single_room_runs.setValue(DEFAULTS['hotel_single_room_runs'])
                 with QSignalBlocker(p.hotel_drops):
                     p.hotel_drops.setCurrentIndex(0)
             p.sync()
@@ -141,19 +139,6 @@ def trigger_pages(p,cfg):
             elif name=='hotel_budget':
                 item=p.hotel_budget
                 item.valueChanged.connect(p.sync)
-            elif name=='hotel_single_room_runs':
-                item=p.hotel_single_room_runs
-                item.valueChanged.connect(p.sync)
-                from PySide6.QtWidgets import QWidget
-                row_wrap=QWidget()
-                row_box=QVBoxLayout(row_wrap)
-                row_box.setContentsMargins(0,0,0,0)
-                row_box.setSpacing(0)
-                field(row_box,title,hint,item)
-                formbox.addWidget(row_wrap)
-                p.hotel_single_room_runs_row=row_wrap
-                row_wrap.setVisible(cfg['hotel_single_room'])
-                continue
             elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
                 item.valueChanged.connect(p.sync)
@@ -180,6 +165,7 @@ def trigger_pages(p,cfg):
         ('combat_mode','战斗模式','简化模式使用游戏辅助并长按普攻。自动循环按队伍切人、放技能，请先在游戏中关闭简化模式。自动合轴按四人头像分别处理，不限定编队，在「排轴」中编辑并选用出招表，同样需先关闭简化模式。'),
         ('guard','辅助化解','检测到化解提示时优先按右键，随后恢复输出。'),
         ('dodge','辅助闪避','检测到闪避提示时优先按 Shift，随后恢复输出。'),
+        ('combat_replay','异常战斗快照','仅在本机内存保留最近一次异常前 5 秒、后 2 秒的战斗区域。导出诊断包时附带图片，关闭即清空。'),
         ('dodge_ms','红光闪避延时','单独识别红光或自动循环时生效。屏幕按键提示会立即响应。')],p.delay,dynamic=True)
     skip=p.buttons['assume_combat']=CheckBox('')
     i18n.bind_attr(skip, 'setText', '跳过首次核对')
@@ -192,14 +178,17 @@ def trigger_pages(p,cfg):
     add('talk','检测到跳过按钮、右上角快进或「剧情梗概」时自动点击并确认；遇到分支时等待。操作可能无法撤销。',[])
     add('quest','在游戏中追踪一个任务，再到「窗口采集」核对目标。开启自动战斗后，击敌任务普攻停用。',[
         ('navigate','跟随标记移动','分段调整方向，距离没有缩短时停步。'),
+        ('onboarding','开局引导辅助（测试）','请同时开启「跟随追踪任务」，按当前移动设置跟随已追踪的中文或英文主线。要跳过剧情，请另开「跳过剧情」。分支、抽取、消费和账号操作需手动。不会创建或重置账号。'),
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
-    p.hotel_single_room_runs=number(1,2147483647,max(1,cfg.get('hotel_single_room_runs',1)),1,' 轮')
     from hotel_chest import DROP_PAIRS
     from hotel_setup import ROMAN,TEAMS,TIERS
     p.hotel_choices={}
     for name,options in (
+            ('hotel_mode',[('完整通关','full'),('首房周常','weekly'),('四层速刷','elite')]),
+            ('hotel_runs',[(f'{n} 局',n) for n in (90,1,2,3,5,10,30,60,150)]),
+            ('hotel_free',[('手动领取','manual'),('领取可领档位','claim')]),
             ('hotel_level',[('沿用当前关卡','')]+[(t.removesuffix('层级'),t) for t in TIERS]),
             ('hotel_difficulty',[('沿用当前难度',0)]+[('难度 '+s,i) for i,s in enumerate(ROMAN) if i]),
             ('hotel_team',[(s,i) for i,s in enumerate(TEAMS)])):
@@ -215,16 +204,17 @@ def trigger_pages(p,cfg):
     if cfg['hotel_drops'] in DROP_PAIRS:
         p.hotel_drops.setCurrentIndex(1+list(DROP_PAIRS).index(cfg['hotel_drops']))
     p.hotel_go=control(RunIcon.PLAY,'运行任务',p.toggle_hotel,True)
-    p.hotel_status=add('hotel','旅馆自动战斗固定使用简化模式。本次运行首次从大世界启动时核对，房间内接手只提醒，不打开设置。商店和事件由你操作，F8 停止。',[
+    p.hotel_status=add('hotel','开启「自动战斗」后长按普攻，技能和大招由游戏简化模式释放。未开启时仅连点普攻和处理已启用的防御。房间内接手不改游戏设置。商店和事件由你操作，F8 停止。',[
         ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次交互键。'),
-        ('hotel_route','自动选卡和过门（测试）','需开启自动开战。按阵容、增益和等级选卡，识别不全时选中间卡。后台自定义选卡键优先。选普通或困难战斗，跳过随机事件和无限战斗。必经补给房只通过，终点打首领。'),
+        ('hotel_route','自动选卡和过门（测试）','需开启自动开战。对战多个敌人时，若长时间没有击败且出现防御提示，会尝试短暂侧移，最多两次。按阵容、增益和等级选卡，识别不全时选中间卡。后台自定义选卡键优先。选普通或困难战斗，跳过随机事件和无限战斗。必经补给房只通过，终点打首领。'),
         ('hotel_grapple','过门时使用钩索（测试）','选定路线并确认 F 钩索提示后尝试一次，落地后重新找门。没有提示或使用其他交互键时步行。'),
+        ('hotel_mode','运行模式','首房周常打完第 1 间结算。四层速刷在 5/12 精英房胜利后结算。速刷只新开客房，不领体力宝箱，功绩已满或未增长就停。'),
+        ('hotel_runs','速刷最多局数','首房周常和四层速刷共用，达到局数就停。每局返回大厅复核周功绩，建议先试 1 局。'),
+        ('hotel_free','每周免费报酬','仅速刷生效。可选领取功绩已达标且尚未领取的档位，领取后核对勾选状态。'),
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
-        ('hotel_return','通关后返回大世界','处理完宝箱后自动退房，返回大世界即停止。退房后未领的宝箱无法补领。'),
-        ('hotel_single_room','单间速刷','打完第一间房并选卡后立即退出结算并重新挑战，适合速刷通关消费积分与通关会员印章。'),
-        ('hotel_single_room_runs','重复次数','完成指定轮数后退出结算（默认 1，大于 0，不设上限）。'),
+        ('hotel_return','通关后返回大世界','完整通关时处理完宝箱后退房，未领的宝箱无法补领。速刷时达到周上限或局数上限后从大厅返回大世界。'),
         ('hotel_claim','领取住宿激励','开启后寻找途中和通关宝箱，消耗精力领奖。关闭时跳过宝箱。'),
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
@@ -249,6 +239,7 @@ def daily_page(p,cfg):
         p.daily_exit.setChecked(False)
         p.daily_auto_combat.setChecked(True)
         p.daily_spend.setChecked(False)
+        p.manager_daily_budget.setChecked(False)
         p.daily_group.setCurrentIndex(0)
         p.daily_name.setCurrentIndex(0)
         p.daily_tier.setCurrentIndex(0)
@@ -280,10 +271,12 @@ def daily_page(p,cfg):
         i18n.bind_attr(c, 'setToolTip', tip)
         grid.addWidget(c,index//2,index%2)
         return c
-    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'先检查游戏，未启动时打开官方启动器。已有账号自动点一次「一键登录」，需验证时等待手动处理。')
+    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'游戏未运行时打开官方启动器。仅在国服未绑定 UID 且核实到唯一已保存账号时，尝试一次「一键登录」。其他登录、选服和验证请手动完成。')
     p.daily_spend=check('按预算清体力',cfg['daily_spend'],1,'记住勾选状态，按本次上限刷历练，不购买精力')
     p.daily_estate=check('一键派遣',cfg['daily_estate'],2,'先领左上角地产收益，再打开右侧协助并一键派遣。进行中不召回。')
     p.daily_rewards=check('领取日常奖励',cfg['daily_rewards'],3,'历练和派遣后检查城中漫游，再领侦探行令和阶段计划')
+    p.manager_daily_budget=check('管家沿用助手体力设置',cfg['manager_daily_budget'],4,
+        '仅管家单次每日任务生效。未传预算时沿用「按预算清体力」和本次体力上限。显式 --budget 优先，包括 0。不会开启咖啡或消耗品。')
     field(box,'每日任务内容','先刷历练，再派遣、领奖。保留上次勾选。',choices)
     content.addWidget(p.daily_fee)
     targets=surface('inset')
@@ -303,7 +296,7 @@ def daily_page(p,cfg):
           warning='首次请手动跑到副本入口，解锁传送点后才能快速移动。')
     p.daily_coffee=toggle(cfg['daily_coffee'],'峰值营业补活跃')
     from affairs import ACTIVITY_CAP
-    field(box,'用咖啡工坊补活跃',f'活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，按实际份数消耗 10 至 {ACTIVITY_CAP} 点空闲行程。',p.daily_coffee)
+    field(box,'用咖啡工坊补活跃',f'活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，消耗 10 至 {ACTIVITY_CAP} 点空闲行程。未解锁时跳过。',p.daily_coffee)
     p.daily_food=toggle(cfg['daily_food'],'使用绿色消耗品')
     field(box,'使用绿色消耗品补活跃','活跃不足 100、精力消耗不足 150 且任务为 0/1 时，使用库存最多的绿色消耗品 1 个。',p.daily_food)
     p.daily_exit=toggle(False,'完成后退出')
@@ -320,7 +313,7 @@ def daily_page(p,cfg):
     form(area,Icon.SETTING,'本次体力上限','按余额自动刷整份，不购买或补充体力。',p.daily_budget)
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
     area.addWidget(caption('手动启动历练时沿用「自动战斗」的战斗模式、化解和闪避设置。队列和管家不使用测试循环。'))
-    p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.daily_coffee,p.daily_food,
+    p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.manager_daily_budget,p.daily_coffee,p.daily_food,
                      p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat,p.daily_exit)
 
     def summary(*_,persist=True):
@@ -338,12 +331,14 @@ def daily_page(p,cfg):
                             group=i18n.t(group),name=name,tier=p.daily_tier.currentText(),unit=unit,budget=budget)
             text+='  ·  '+i18n.t('自动战斗' if p.daily_auto_combat.isChecked() else '手动战斗')
             if budget%unit:text+=i18n.t('，请输入 {unit} 的倍数',unit=unit)
-        else:text=i18n.t('未勾选清体力，跳过历练')
+        else:text=i18n.t('已关闭「按预算清体力」，手动启动时跳过历练')
         rewards=p.daily_rewards.isChecked()
         if rewards and p.daily_coffee.isChecked():text+='  ·  '+i18n.t('空闲行程最多 {cap} 点',cap=ACTIVITY_CAP)
         if rewards and p.daily_food.isChecked():text+='  ·  '+i18n.t('绿色消耗品最多 1 个')
         for switch in (p.daily_coffee,p.daily_food):switch.setEnabled(rewards and not p.entering)
         if p.daily_exit.isChecked():text+='  ·  '+i18n.t('完成后退出游戏、启动器和助手')
+        text+='\n'+(i18n.t('管家未指定预算时，沿用助手设置，历练上限 {budget} 点',budget=budget)
+                     if p.manager_daily_budget.isChecked() else i18n.t('管家未指定预算时，历练预算为 0 点'))
         area.parentWidget().setVisible(p.daily_spend.isChecked())
         p.daily_fee.setText(text)
         if persist and hasattr(p,'theme_selector'):
@@ -381,7 +376,7 @@ def daily_page(p,cfg):
     p.daily_name.currentIndexChanged.connect(summary)
     p.daily_tier.currentIndexChanged.connect(summary)
     p.daily_budget.valueChanged.connect(edit_budget)
-    for option in (p.daily_spend,p.daily_rewards,p.daily_launch,p.daily_estate):
+    for option in (p.daily_spend,p.manager_daily_budget,p.daily_rewards,p.daily_launch,p.daily_estate):
         option.toggled.connect(summary)
     for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_double,p.daily_exit):
         option.checkedChanged.connect(summary)
@@ -466,8 +461,8 @@ def manual_pages(p,cfg):
     _populate_combo(p.cafe_mode, [('日常末关 · 理论与实践', 'daily'), ('峰值营业', 'peak')])
     p.cafe_mode.setMinimumWidth(204)
     field(box,'营业模式','可中途接手。先做完当前局，下一局按所选模式开局。',p.cafe_mode)
-    p.cafe_reserve=number(0,300,0,1,' 点')
-    field(box,'保留体力','仅在领取奖励时生效。保留的是空闲行程，设为 0 时尽量用完。',p.cafe_reserve)
+    p.cafe_reserve=number(0,2**31-1,0,1,' 点')  # QSpinBox native integer range
+    field(box,'保留体力','按游戏显示的空闲行程余额领取，支持不同上限。设为 0 时尽量用完。',p.cafe_reserve)
     p.cafe_quick_finish=toggle(cfg['cafe_quick_finish'],'满 5 单快速结算')
     field(box,'满 5 单快速结算（测试）','仅限日常末关。确认完成 5 单后退出经营，按领奖设置处理奖励，不保证三星。',p.cafe_quick_finish)
     p.cafe_quick_finish.checkedChanged.connect(p.save_config)
@@ -516,6 +511,8 @@ def capture(p,cfg):
     side.addWidget(label('当前任务',14,True))
     p.goal=caption(tr=False)
     side.addWidget(p.goal)
+    p.capture_health=caption()
+    side.addWidget(p.capture_health)
     side.addStretch()
     side.addWidget(control(Icon.HISTORY,'查看日志',lambda:p.switchTo(p.pages['logs'])))
     side.addWidget(control(Icon.SETTING,'任务设置',lambda:p.switchTo(p.pages['tasks'])))
@@ -525,6 +522,32 @@ def logs(p):
     stack=page(p,'logs','日志')
     p.task_state=caption(tr=False)
     stack.addWidget(p.task_state)
+    p.log_health=caption()
+    health_line=line(stack)
+    health_line.addWidget(p.log_health,1)
+    def review():
+        from combat_review import show_review
+        show_review(p,p.worker.journal)
+    health_line.addWidget(control(Icon.HISTORY,'战斗复盘',review))
+    def refresh_health():
+        state=p.worker.health.snapshot()
+        bg=state['background']
+        if not p.worker.live:
+            text=i18n.t('战斗监测 · 已暂停')
+        elif bg is None:
+            text=i18n.t('战斗监测')+' · '+i18n.translate_event(state['attack'])
+        else:
+            text=(i18n.t('后台' if bg else '前台')+' · '+i18n.translate_event(state['attack'])+
+                  ' · '+i18n.t('防御')+' '+i18n.translate_event(state['defense']))
+        count=p.worker.clips.count()
+        if count:text+=i18n.t(' · 已缓存 {count} 张异常快照',count=count)
+        for widget in (p.capture_health,p.log_health):
+            if widget.text()!=text:widget.setText(text)
+    p.health_timer=QTimer(p)
+    i18n.on_change(refresh_health)
+    p.health_timer.timeout.connect(refresh_health)
+    p.health_timer.start(250)
+    refresh_health()
     for name,attr in [('运行记录','events'),('万能事务记录','cafe_log')]:
         box=card(stack)
         entries=ListWidget()

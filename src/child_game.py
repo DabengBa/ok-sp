@@ -96,9 +96,11 @@ class _GameEntry(entry.Entry):
     def report(self,text):
         if self.panel._child_game is not self or self.stop.is_set():return
         if self.reward_wait and (text==entry.AUTH or text.startswith('国际服 · 请手动完成登录')):return
-        message='独立桌面 · '+text
-        self.panel.status.setText(message)
-        self.panel.note(message)
+        # Translate the status and its prefix separately. The panel forwards
+        # the original prefix + event to the host before rendering the log.
+        prefix='独立桌面 · '
+        self.panel.set_status(text,prefix)
+        self.panel._note_prefixed(prefix,text)
 
     @Slot(str)
     def complete(self,result):

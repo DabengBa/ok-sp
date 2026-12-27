@@ -204,6 +204,25 @@ class I18nCoreTest(unittest.TestCase):
             self.assertNotEqual(translated, msg, f'Not translated: {msg}')
             self.assertFalse(CJK_RE.search(translated), f'Leftover CJK in {msg!r} -> {translated!r}')
 
+    def test_opening_handoff_and_nested_status_keep_capture_details(self):
+        import entry
+        import onboarding
+        walking='后台运行 · WGC · FollowAlice · 9 米 · 前进 / 1920 × 1080'
+        samples=[entry.CHARACTER,entry.TITLE_WAIT,entry.WAIT,*entry.LOGIN_HINTS.values(),
+                 '开局引导 · 等待松开 F8','国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示',
+                 'Global · EU · 请手动确认游戏区服 · 选服完成后自动继续',
+                 '后台运行 · WGC · 剧情梗概 · 跳过剧情 / 1920 × 1080',
+                 '前台仅识别 · BitBlt · 任务交互 · Talk / 1920 × 1200 · 上下适配',
+                 walking]
+        for reason in onboarding.LABELS:
+            samples.append(onboarding.OpeningGuide().wait(reason,1.))
+        i18n.set_language('en_US')
+        for msg in samples:
+            translated=i18n.translate_event(msg)
+            self.assertFalse(CJK_RE.search(translated), (msg,translated))
+        self.assertIn('FollowAlice · 9 m · Move forward / 1920 × 1080',i18n.translate_event(walking))
+        i18n.set_language('zh_CN')
+        for msg in samples:self.assertEqual(i18n.translate_event(msg),msg)
 
 class I18nPanelIntegrationTest(unittest.TestCase):
     @classmethod
@@ -234,6 +253,32 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         p = self.make_panel()
         self.assertEqual(i18n.get_language(), 'zh_CN')
         self.assertEqual(p.language_selector.currentData(), 'zh_CN')
+
+    def test_diagnostic_summary_without_game_or_bound_window_is_localized(self):
+        import dev_tools
+        import screen
+        with (patch('app.locate',return_value=0),patch.object(dev_tools,'locate',return_value=0),
+              patch.object(screen,'game_pids',return_value=set()),patch.object(screen,'_binding',None)):
+            panel=self.make_panel()
+            tools=panel.suite.tools
+            self.assertIn('未发现游戏进程',tools.summary_label.text())
+            _select_language(panel,'en_US')
+            summary=tools.summary_label.text()
+            self.assertIn('No game process detected',summary)
+            self.assertIn('Disconnected',summary)
+            self.assertFalse(CJK_RE.search(summary),summary)
+            for issue in ('窗口尚未显示','窗口已最小化，请还原游戏','窗口类不匹配，等待 UnrealWindow',
+                          '游戏窗口标题不匹配，请反馈窗口标题','绑定窗口已关闭，请重新绑定',
+                          '绑定的进程已变化，请重新绑定','多个游戏窗口，请在子会话绑定目标窗口或只保留一个',
+                          '目标窗口不在当前 Windows 会话，请在游戏所在桌面重新绑定',
+                          '无法核实游戏窗口所在的 Windows 会话，请检查权限或重新绑定',
+                          '无法核实游戏进程，请检查权限或重试','游戏进程已启动，等待窗口出现',
+                          '无法检查游戏窗口，请核对运行权限'):
+                with patch.object(dev_tools,'game_window_issue',return_value=issue):
+                    tools.refresh_diagnostics()
+                    self.assertFalse(CJK_RE.search(tools.summary_label.text()),issue)
+            _select_language(panel,'zh_CN')
+            self.assertIn('未发现游戏进程',tools.summary_label.text())
 
     def test_language_select_persists_and_restores_and_preserves_canonical_config(self):
         p = self.make_panel()
@@ -426,10 +471,41 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         with patch.object(update_ui.pyappify, 'entry_notes', side_effect=lambda e, lang: e['notes'].get(lang, [])):
             self.assertEqual(update_ui.notes_text(entry), '修复问题')
 
+    def test_manifest_and_bundled_changelogs_use_the_same_catalog(self):
+        from about_ui import notes_by_version
+        local=notes_by_version(Path(__file__).resolve().parents[1]/'CHANGELOG.md')
+        i18n.set_language('en_US')
+        for version in ('v0.2.28','v0.2.27'):
+            bullets=local[version]
+            self.assertTrue(bullets)
+            plain=['- '+b for b in bullets]
+            manifest={'version':version,'update_note':plain}
+            remote=update_ui.notes_text(manifest)
+            self.assertNotRegex(remote,CJK_RE)
+            self.assertEqual(remote,'\n'.join('- '+i18n.t(b) for b in bullets))
+        text='English notes\n- Unknown label in C:\\Games\n• 未收录的条目'
+        self.assertEqual(update_ui.notes_text({'update_note':[text]}),text)
+        i18n.set_language('zh_CN')
+        self.assertEqual(update_ui.notes_text(manifest),'\n'.join(plain))
+
+    def test_launcher_path_is_user_data_across_language_changes(self):
+        path = r'D:\中文 游戏\白银之城\SilverPalaceLauncherCN.exe'
+        with patch('launcher_ui.discover', return_value=path):
+            p = self.make_panel()
+        for lang, prefix in [('en_US', 'Auto-detected  ·  CN  ·  '),
+                             ('zh_CN', '自动识别  ·  国服  ·  ')]:
+            _select_language(p, lang)
+            self.assertEqual(p.entry_path.text(), prefix + path)
+            self.assertEqual(p.entry_path.toolTip(), path)
+
     def test_zero_cjk_sweep_across_visible_ui_in_en_us(self):
-        p = self.make_panel()
+        # Scan translated labels, independent of the tester's installation path.
+        with patch('launcher_ui.discover', return_value=r'D:\Games\SilverPalaceLauncherCN.exe'):
+            p = self.make_panel()
         _select_language(p, 'en_US')
         self.qt.processEvents()
+        self.assertEqual(p.history_text.objectName(), 'changelog_notes')
+        self.assertNotRegex(p.history_text.text(), CJK_RE)
 
         # Dynamic/diagnostic widgets whose content is runtime data or not yet localized in this PR.
         ALLOW_SUBSTRINGS = (
@@ -446,7 +522,7 @@ class I18nPanelIntegrationTest(unittest.TestCase):
                 if not txt or txt in CJK_ALLOWLIST or any(s in txt for s in ALLOW_SUBSTRINGS):
                     continue
                 if CJK_RE.search(txt):
-                    if widget.objectName() in ('event_log', 'ocr_output', 'changelog_notes'):
+                    if widget.objectName() in ('event_log', 'ocr_output'):
                         continue
                     leftovers.append((type(widget).__name__, widget.objectName(), txt))
             elif isinstance(widget, QComboBox):

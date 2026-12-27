@@ -138,3 +138,50 @@ class TestLink(unittest.TestCase):
         guest.deadline=0
         guest.tick()
         guest.stop.assert_called_once()
+
+    def test_actual_guest_counters_are_separate_from_zero_host_capture(self):
+        from diagnostics import with_child_capture
+        p=QObject()
+        p.suite=Mock()
+        p.daily=Mock()
+        c=child_control.Control(p)
+        p.child_control=c
+        c.pipe=self.host
+        c.pipe.readyRead.connect(c.read)
+        c.sent=c.stopping=True
+        c.run='current'
+        c.task='daily'
+        c.finish=Mock()
+        sample=dict(frames=91,backend='WGC',window={'width':1920,'height':1080,'hwnd':999},
+                    rejected={'black':2,'file':'private'},events=['private'],extra='private')
+        self.assertTrue(link.write(self.client,done='stopped',capture=sample))
+        self.assertTrue(wait_for(lambda:c.finish.called,1000))
+        c.run=''
+        host={'frames':0}
+        result=with_child_capture(p,host)
+        self.assertEqual(host,{'frames':0})
+        self.assertFalse(result['child']['active'])
+        self.assertEqual(result['child']['frames'],91)
+        self.assertEqual(result['child']['task'],'daily')
+        self.assertEqual(result['child']['window'],{'width':1920,'height':1080})
+        self.assertNotIn('private',str(result))
+        self.assertNotIn('hwnd',str(result))
+
+    def test_capture_snapshot_is_optional_bounded_and_final_is_fresh(self):
+        p=QObject()
+        guest=Executor(p,self.client,Mock())
+        guest.timer.stop()
+        self.client.disconnected.disconnect()
+        with patch('screen.CAPTURE_HEALTH.snapshot',side_effect=[
+                dict(frames=10,events=['private'],backend='private',window={'dpi':True}),
+                dict(frames=15),RuntimeError('private')]) as snapshot:
+            sample=guest.capture_sample()
+            self.assertEqual(sample['capture']['frames'],10)
+            self.assertNotIn('private',str(sample))
+            self.assertNotIn('dpi',str(sample))
+            self.assertEqual(guest.capture_sample(),{})
+            self.assertEqual(guest.capture_sample(final=True)['capture']['frames'],15)
+            self.assertEqual(guest.capture_sample(final=True),{})
+            self.assertEqual(snapshot.call_count,3)
+        for invalid in [None,{},False,{'frames':-1},{'frames':'private'},{'frames':True}]:
+            self.assertEqual(link.capture_counters(invalid),{})

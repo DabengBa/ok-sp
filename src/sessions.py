@@ -2,12 +2,13 @@
 import logging
 import re
 import sys
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QLineEdit
 from qfluentwidgets import ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 
 from panel_kit import Button, label, layout, scroll, surface
+from resilience import PauseBackoff
 import detail_log
 import i18n
 import screen
@@ -68,6 +69,10 @@ class Sessions:
         self.status=label('',13,ink='dim',wrap=True,tr=False)
         body.addWidget(self.status)
         body.addWidget(Button('go','切换会话并应用绑定',Icon.PLAY_SOLID,self.switch))
+        self.window_retry=PauseBackoff()
+        self.recheck=QTimer(self.page)
+        self.recheck.setSingleShot(True)
+        self.recheck.timeout.connect(self.refresh)
         self._status_raw=''
         self._window_rows=[]
         i18n.on_change(self._retranslate)
@@ -105,7 +110,17 @@ class Sessions:
         self._set_status(self._status_raw)
 
     def refresh(self,*_):
-        self._window_rows=list(screen.game_windows())
+        self.recheck.stop()
+        try:
+            self._window_rows=list(screen.game_windows())
+        except (OSError,screen.win32api.error):
+            self._window_rows=[]
+            self.windows.clear()
+            delay=self.window_retry.next('windows')
+            self._set_status(i18n.t('暂时无法读取游戏窗口，{delay:g} 秒后自动刷新。',delay=delay))
+            self.recheck.start(round(delay*1000))
+            return
+        self.window_retry.reset()
         self._update_current_label()
         self._populate_windows()
         if self.names.currentData() and self.windows.count()==0:
@@ -125,6 +140,7 @@ class Sessions:
             self.name.clear()
 
     def switch(self):
+        if self.recheck.isActive():return
         name=self.names.currentData()
         identity=self.windows.currentData()
         p=self.p

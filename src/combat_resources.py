@@ -15,12 +15,13 @@ REACTOR_EMPTY=18         # below this the disc is empty
 REACTOR_FULL=92          # above this the disc is full, with its extra glow
 
 
-def _reactor_inner(shape):
-    h,w=shape[:2]
-    cy,cx=REACTOR_CENTRE[1]*h/720,REACTOR_CENTRE[0]*w/1280
-    r=REACTOR_RADIUS*h
-    yy,xx=np.ogrid[0:h,0:w]
-    return np.hypot(yy-cy,xx-cx)<=r
+# All callers normalize to the 720p HUD. Sample only the 2,477 pixels in
+# the disc, never allocate or convert a whole extra frame in a combat tick.
+_R=REACTOR_RADIUS*720
+_DISTANCE=np.arange(-int(_R),int(_R)+1)
+_RY,_RX=np.nonzero(np.hypot(_DISTANCE[:,None],_DISTANCE)<=_R)
+_RY+=REACTOR_CENTRE[1]-int(_R)
+_RX+=REACTOR_CENTRE[0]-int(_R)
 
 
 def reactor(img):
@@ -33,10 +34,10 @@ def reactor(img):
     """
     if not isinstance(img,np.ndarray) or img.shape!=(720,1280,3):
         return None
-    inner=_reactor_inner(img.shape)
-    if inner.sum()<200:
-        return None
-    sat=cv2.cvtColor(img,cv2.COLOR_BGR2HSV)[...,1][inner]
+    hsv=cv2.cvtColor(img[_RY,_RX].reshape(1,-1,3),cv2.COLOR_BGR2HSV)
+    # A covered or solid frame cannot establish either empty or full.
+    if np.ptp(hsv[0,:,2])<8:return None
+    sat=hsv[0,:,1]
     gold=float((sat>=REACTOR_SAT).mean())
     if gold<=REACTOR_EMPTY/100:
         return 0,False
@@ -50,7 +51,10 @@ def reactor_level(img):
     ``reactor`` returns a full flag, but half and empty both read as not full.
     A script that branches on ``empty`` needs the three states kept apart.
     """
-    reading=reactor(img)
+    return reactor_state(reactor(img))
+
+
+def reactor_state(reading):
     if reading is None:
         return None
     percent,full=reading
@@ -235,4 +239,3 @@ def reactor_full(img):
     """The full flag alone, or None when the meter cannot be read."""
     reading=reactor(img)
     return None if reading is None else reading[1]
-

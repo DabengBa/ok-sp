@@ -3,88 +3,17 @@ import logging
 import threading
 import time
 
-import cv2
-import numpy as np
-
-import detail_log
-from actions import InputAttempt, down
+from actions import ComboHolds, InputAttempt, down
+from combo_axis import ComboAxis
+from role_policy import TEAM_NAME, parse_plan
 from rotation_trial import (CINDERELLA, CinderellaRotation, DetectiveRotation,
                             active_slot, detective_resources, exhausted_slot, lit_skill, read_team)
 from team_workshop import TEAMS, validate
 from combat_resources import gauge
 from combat_planner import SkillState, AdaptiveRotation
 from local_axis import parse_axis
-from role_policy import TEAM_NAME, parse_plan
-from combo_axis import ComboAxis
 from vision import Seen
-
-
-def portrait_scores(img):
-    """Verbose-mode only: what each of the four portrait slots looks like.
-
-    ``read_team`` returns None the moment one slot fails, which hides whether
-    the frame is not a battle or whether one portrait is simply unknown. This
-    reports every slot instead: the best match, its score, and the runner-up,
-    so the threshold and the margin can both be judged from the log.
-    """
-    try:
-        from rotation_trial import CENTERS
-        from silver_match import ROLES, _heads, portrait_hint
-        heads=_heads()
-    except Exception as exc:
-        return f'读取模板失败 {exc}'
-    if not isinstance(img,np.ndarray) or img.shape[:2]!=(720,1280):
-        return f'画面尺寸不符 {getattr(img,"shape","None")}'
-    parts=[]
-    for index,(x,y) in enumerate(CENTERS,1):
-        line=f'槽{index}'
-        if not (0<=y<720 and 0<=x<1280):
-            parts.append(f'{line}=越界({x},{y})')
-            continue
-        best=None
-        for radius in (21,17,15):
-            crop=img[y-radius:y+radius+1,x-radius:x+radius]
-            if crop.shape[:2]!=(2*radius+1,2*radius+1):
-                continue
-            try:
-                hint=portrait_hint(cv2.resize(crop,(42,43),interpolation=cv2.INTER_CUBIC),
-                                   runtime=True)
-            except Exception as exc:
-                parts.append(f'{line}=识别异常{exc}')
-                best='skip'
-                break
-            if hint:
-                parts.append(f'{line}=认得{hint[0]}@r{radius}')
-                best='skip'
-                break
-        if best=='skip':
-            continue
-        # Nothing matched: report the raw scores so the gap is visible.
-        crop=img[y-21:y+22,x-21:x+22]
-        if crop.shape[:2]!=(43,42) or crop.std()<10:
-            parts.append(f'{line}=无头像 std={crop.std():.1f}')
-            continue
-        variants=[cv2.resize(crop,(w,w+1),interpolation=cv2.INTER_AREA) for w in (21,23)]
-        scores=[]
-        for rid,row in ROLES.items():
-            for sid in row['skins']:
-                ref=heads.get(sid)
-                if ref is None or ref.shape!=(15,15,3):
-                    continue
-                top=-2.
-                for small in variants:
-                    _,corr,_,(u,v)=cv2.minMaxLoc(
-                        cv2.matchTemplate(small,ref,cv2.TM_CCOEFF_NORMED))
-                    top=max(top,corr-cv2.absdiff(small[v:v+15,u:u+15],ref).mean()/255)
-                scores.append((top,rid))
-        if not scores:
-            parts.append(f'{line}=无模板')
-            continue
-        scores.sort(reverse=True)
-        first,second=scores[0],scores[1] if len(scores)>1 else (-2,'-')
-        parts.append(f'{line}=最高{first[1]} {first[0]:.2f} 次{second[1]} {second[0]:.2f} '
-                     f'差{first[0]-second[0]:.2f}')
-    return ' '.join(parts)
+from ui_guard import UiOperation, VisualTrace
 
 
 class Charge:
@@ -136,51 +65,13 @@ class Director:
         self.journal=journal
         self.emit=emit
         self.charge=Charge()
+        self.holds=ComboHolds()
+        self.last_window=None
+        self.background=None
+        self.skill_op=self.switch_op=None
+        self.visual=VisualTrace()
         self.previous=None
         self.reset()
-
-    # Moves a combo script may ask for by their full name. Everything else is
-    # a bare key, and the dispatcher knows it as trial_<key>.
-    FULL_MOVES=('trial_down','trial_up','trial_mdown','trial_mup',
-                'l_click','r_click','l_hold','r_hold','jump','walk','arc',
-                'back','left','right')
-
-    def rotation_move(self,key):
-        """The dispatcher move for one policy request."""
-        if key=='tap':return 'attack'
-        base=key.split(':',1)[0]
-        if base in self.FULL_MOVES:return key
-        return 'trial_'+key
-
-    def dispatch_hold(self,move):
-        """Send one hold move outside the normal decision, used for releases."""
-        dispatch=getattr(self,'last_dispatch',None)
-        h=getattr(self,'last_window',None)
-        cfg=getattr(self,'last_cfg',None)
-        shape=getattr(self,'last_shape',None)
-        if dispatch is None or h is None or cfg is None:
-            return False
-        return dispatch(h,move,Seen('出招表',move),cfg,lambda:True,shape)
-
-    def release_holds(self):
-        """Lift every key a combo script still holds.
-
-        Two layers: the policy's own record, which names the moves that undo
-        each hold, and ``actions.HELD``, which catches a press that was sent but
-        never recorded because the frame failed between the two.
-        """
-        r=getattr(self,'rotation',None)
-        moves=getattr(r,'pending_release',()) if r is not None else ()
-        if r is not None:
-            r.pending_release=()
-        for move in moves:
-            try:self.dispatch_hold(move)
-            except Exception:logging.exception('松键失败 %s',move)
-        # The window is not always known, so the registry is drained too. It
-        # holds a press that was sent but never recorded by the policy.
-        from actions import release_held
-        try:release_held(getattr(self,'last_window',None))
-        except Exception:logging.exception('强制松键失败')
 
     def audio(self,assists,h,stamp):
         if not self.use_sound or not assists:return None
@@ -192,11 +83,18 @@ class Director:
         except Exception:return None
         return audio.observer.hint(stamp)
 
+    def release_holds(self):
+        self.holds.release()
+        r=getattr(self,'rotation',None)
+        if isinstance(r,ComboAxis):
+            r.release_held()
+            r.pending_release=()
+            r.rejected()
+
     def reset(self):
         self.charge.release()
-        # A combo script may be holding a key when the fight ends or the frame
-        # fails. Release it here so nothing can stay pressed across a reset.
         self.release_holds()
+        self.end_operations()
         if getattr(self,'rotation',None):
             self.round_base+=getattr(self.rotation,'rounds',0)+1
         self.blocked_until=0.
@@ -215,6 +113,17 @@ class Director:
         self.q_animation=False
         self.last_seen=None
 
+    def end_operations(self,*,keep_skill=False):
+        if self.skill_op and not keep_skill:
+            self.skill_op.finish('interrupted')
+            self.skill_op=None
+        if self.switch_op:
+            self.switch_op.finish('interrupted')
+            self.switch_op=None
+        if self.visual.op and self.visual.op.step=='charge' and not self.visual.op.dispatched:
+            self.visual.op.delivered(self.charge.sent,self.charge.attempt)
+        self.visual.finish('interrupted')
+
     def trace(self,reason,key='',**data):
         r=self.rotation
         state=(reason,key,r.slot if r else None,r.step if r else None)
@@ -232,6 +141,10 @@ class Director:
 
     def interrupt(self,now,*,lost=False,defense=''):
         self.charge.release()
+        self.release_holds()
+        # A burst animation can briefly hide the HUD. A focus or capture
+        # interruption must instead invalidate any later visual attribution.
+        self.end_operations(keep_skill=lost or bool(defense))
         r=self.rotation
         if lost and self.last_seen is not None and now-self.last_seen>5:
             self.reset()
@@ -258,26 +171,22 @@ class Director:
                 self.check_at=0.
                 self.verified=None
 
-    def match(self,img,now):
+    def match(self,img,now,*,fresh=False):
         if self.recheck_until is not None and now>self.recheck_until:
             self.reset()
-        if now<self.check_at:return self.rotation is not None and self.verified is not None
+        if not fresh and now<self.check_at:return self.rotation is not None and self.verified is not None
         found=read_team(img)
         self.check_at=now+.25
-        # Verbose mode only: the four portrait scores, so a roster that never
-        # matches can be told apart from a frame that is not a battle at all.
-        detail_log.snapshot('认队伍',found=found or '无',
-                            verified=self.verified is not None,
-                            have_rotation=self.rotation is not None)
         if not found:
-            detail_log.log('头像明细 %s',portrait_scores(img))
             self.candidate=None
-            if self.verified is not None and now-self.verified<4:return True
-            if self.verified is not None:
-                # A Q animation may outlast the cached portrait check. Stop
-                # skills now, but keep the step briefly for the same roster.
+            if not self.roster_mode and self.verified is not None and now-self.verified<4:return True
+            if (self.verified is not None or
+                    self.roster_mode and self.rotation is not None and self.recheck_until is None):
+                # Pause the custom script on the first missing portrait. A Q
+                # movie can hide it for several seconds. Keep the same step
+                # across that gap without renewing the deadline on each miss.
                 self.verified=None
-                self.recheck_until=now+1.
+                self.recheck_until=now+(5. if self.roster_mode else 1.)
                 self.interrupt(now,lost=True)
             self.trace('等待四人头像')
             return False
@@ -285,8 +194,8 @@ class Director:
             expected=TEAMS[team][1]
             return sorted(found)==sorted(expected) if expected==CINDERELLA else found==expected
         if self.roster_mode:
-            # Any four catalogued roles are acceptable here.
-            team='roster'
+            team='roster' if (len(found)==4 and len(set(found))==4 and
+                              all(rid in self.plan['policies'] for rid in found)) else None
         else:
             plans=self.plans or {self.plan['team']:self.plan}
             team=next((k for k in plans if matches(k)),None)
@@ -300,12 +209,11 @@ class Director:
                 self.reset()
                 self.check_at=now+.20
                 self.candidate=found
+                if self.roster_mode:self.recheck_until=now+1.
                 return False
             self.roster=found
             if self.roster_mode:
-                self.plan=parse_plan(self.plan)
-                scripts={rid:(row.get('script') or '')
-                         for rid,row in self.plan['policies'].items()}
+                scripts={rid:self.plan['policies'][rid]['script'] for rid in found}
                 policy=ComboAxis(found,scripts,self.plan.get('entry') or '',
                                  self.plan.get('opener') or 0)
             else:
@@ -363,11 +271,15 @@ class Director:
 
     def finish_feedback(self,now,reason):
         owner,key,start,_=self.feedback
+        op,self.skill_op=self.skill_op,None
+        if op:
+            op.finish({'图标已连续两帧变暗':'icon_dim','资源条连续下降':'resource_drop',
+                       '切人，停止复核':'character_changed','未确认图标变化':'timeout'}.get(reason,'unconfirmed'))
         self.journal.add('skill_feedback',slot=owner,key=key,reason=reason,team=self.plan['team'],
                          before=self.meter_at_cast[0] if self.meter_at_cast else None,
                          after=self.meter[0] if self.meter and self.last_meter and self.last_meter[0]==owner else None,
                          round=self.round_base+getattr(self.rotation,'rounds',0)+1,
-                         elapsed_ms=round((now-start)*1000))
+                         elapsed_ms=round((now-start)*1000),**(op.link() if op else {}))
         self.feedback=self.meter_at_cast=None
         self.drop_frames=0
 
@@ -379,12 +291,8 @@ class Director:
             return None
         r=self.rotation
         slot=active_slot(img)
-        # A step that ended while holding a key leaves the release owed.
-        if isinstance(r,ComboAxis) and r.pending_release:
-            for move in r.pending_release:
-                try:self.dispatch_hold(move)
-                except Exception:logging.exception('松键失败 %s',move)
-            r.pending_release=()
+        if isinstance(r,ComboAxis) and (r.pending_release or not slot or r.slot and slot!=r.slot):
+            self.release_holds()
         if not slot:
             self.meter=self.last_meter=None
             self.drop_frames=0
@@ -411,13 +319,6 @@ class Director:
             self.trace('已检测到换人，复核后续轴')
             return None
         if self.charge.worker:
-            # A combo hold is released on its own schedule. The policy is not
-            # consulted while the charge owns E, so advance it here.
-            if (isinstance(r,ComboAxis) and self.charge.worker.is_alive()
-                    and r.hold_expired(now)):
-                self.charge.release()
-                self.trace(r.hold_done(now))
-                return True
             if self.charge.worker.is_alive() and slot in (None,1):
                 if slot is None:
                     r.resources=None
@@ -425,13 +326,17 @@ class Director:
                 return 'idle'
             if slot and slot!=1:r.hold_until=0.
             self.charge.release()
+            charge=self.visual.op
+            if charge and charge.step=='charge':
+                charge.delivered(self.charge.sent,self.charge.attempt)
+                self.visual.start=now
             if not self.charge.sent and not getattr(self.charge.attempt,'pressed',False):
                 r.hold_until=0.
                 r.failures+=1
-                self.trace('蓄力未按下，重新核对')
+                self.trace('蓄力未按下，重新核对',**(charge.link() if charge else {}))
             else:
                 self.trace('长 E 已松开，复核势能','holdE',sent=self.charge.sent,
-                           pressed=getattr(self.charge.attempt,'pressed',False))
+                           pressed=getattr(self.charge.attempt,'pressed',False),**(charge.link() if charge else {}))
         if not slot:
             if isinstance(r,DetectiveRotation):r.resources=None
             if self.skills:self.skills.pending.clear()
@@ -442,9 +347,8 @@ class Director:
         if isinstance(r,DetectiveRotation):
             r.resources=detective_resources(img) if slot==1 else None
         if isinstance(r,ComboAxis):
-            # Sample before the policy decides, so a spend on this frame counts.
             r.sample_resource(img,slot,now)
-        e,q=(lit_skill(img,self.roster[slot-1],k) for k in 'EQ')
+        e,q=(lit_skill(img,self.roster[slot-1],k,use_ring=self.roster_mode) for k in 'EQ')
         self.read_meter(img,slot,now)
         self.skill_feedback(now,slot,e,q)
         if self.skills:
@@ -460,16 +364,20 @@ class Director:
         before=r.switches
         key=r.observe(now,slot,e,q)
         if isinstance(r,ComboAxis):
-            # Verbose mode only: the frame-by-frame decision, which is the only
-            # way to see why a script does not fire on a real fight.
-            detail_log.snapshot('出招',slot=slot,key=key or '普攻',
-                                reason=r.reason or '',
-                                step=r.step,entry_done=r.entry_done,
-                                rounds=r.rounds,
-                                e=int(bool(e)),q=int(bool(q)),
-                                reactor=r.resource,slot_meter=r.slot_meter,
-                                held=','.join(r.held) or '-')
-        if r.switches>before:self.trace('切人已确认')
+            if r.pending_release or key and key.isdigit():self.release_holds()
+            if not key and 'L' in r.held:key='idle'
+            # Cached portraits bridge a short animation. They cannot authorize
+            # a new input after a lineup change or an unreadable portrait.
+            if (key and key!='idle' and not key.startswith(('trial_up:','trial_mup','trial_rup'))
+                    and self.verified!=now and not self.match(img,now,fresh=True)):
+                return 'idle'
+        if r.switches>before:
+            op,self.switch_op=self.switch_op,None
+            if op:op.finish('slot_verified' if self.expected_slot==slot else 'character_changed')
+            self.trace('切人已确认',**(op.link() if op else {}))
+        elif self.switch_op and (r.fallback or r.target!=self.expected_slot):
+            self.switch_op.finish('timeout' if r.fallback else 'unconfirmed')
+            self.switch_op=None
         if key=='idle' or not key:
             self.trace(r.reason or ('复核技能' if key else '普攻衔接'),e=e,q=q)
         return key
@@ -485,16 +393,40 @@ class Director:
             return True
         return self.tick(img,stamp,reader,attack,dispatch,h,cfg,valid,shape)
 
+    def combo_edge(self,key,h,cfg,dispatch,valid,shape):
+        """One bounded, window-owned edge. Timed holds never sleep in the combat loop."""
+        attempt=InputAttempt()
+        r=self.rotation
+        opts=dict(cfg,attempt=attempt,verified_battle=True,combo_holds=self.holds,
+                  combo_seconds=r.hold_span)
+        try:
+            sent=dispatch(h,key,Seen('本地打轴',key),opts,valid,shape)
+        except Exception:
+            if attempt.pressed:r.sent(time.monotonic(),key,uncertain=True)
+            self.release_holds()
+            raise
+        now=time.monotonic()
+        if sent or attempt.pressed:
+            r.sent(now,key,uncertain=not sent)
+        if not sent:
+            self.interrupt(now)
+            self.blocked_until=now+.18
+        self.trace(r.reason if sent else '输入未确认',key,pressed=attempt.pressed,sent=bool(sent))
+        return True
+
     def tick(self,img,stamp,reader,attack,dispatch,h,cfg,valid,shape):
         """Return True if this tick owns input. False yields to normal attacks."""
-        # Kept so reset() can lift a held key without a live frame.
-        self.last_dispatch,self.last_window=dispatch,h
-        self.last_cfg,self.last_shape=cfg,shape
+        if self.roster_mode:
+            if self.last_window is not None and self.last_window!=h:self.reset()
+            self.last_window=h
         if stamp<self.blocked_until:
             attack.release()
             return True
-        key=self.decide(img,stamp,reader)
-        if time.monotonic()-stamp>=.16 or not valid():
+        expired=self.roster_mode and (time.monotonic()-stamp>=.16 or not valid())
+        if not expired:
+            self.visual.observe(img,stamp)
+            key=self.decide(img,stamp,reader)
+        if expired or time.monotonic()-stamp>=.16 or not valid():
             attack.release()
             self.interrupt(time.monotonic())
             self.trace('画面过期，重新核对')
@@ -503,42 +435,72 @@ class Director:
         attack.release()
         # The active charge itself owns E. Do not cancel it on its own key-down.
         manual=(1,2,16,17,18,49,50,51,52,81,91,92)
-        if key=='idle' and not self.charge.worker:return True
+        if key=='idle' and not self.charge.worker and not self.roster_mode:return True
         if any(down(k) for k in manual) or (not self.charge.worker and down(69)):
             self.interrupt(stamp)
             self.trace('手动操作，暂停打轴')
             return True
         if key=='idle':return True
-        # Hold moves, clicks, jumps and walks are already full move names.
-        # Only a bare key such as E or Q needs the trial_ prefix.
-        action=self.rotation_move(key)
+        if isinstance(self.rotation,ComboAxis) and key.startswith('trial_'):
+            return self.combo_edge(key,h,cfg,dispatch,valid,shape)
+        action='attack' if key=='tap' else 'trial_'+key
         attempt=InputAttempt()
         opts=dict(cfg,attempt=attempt,verified_battle=True)
         if key=='tap':opts.update(quest=True,quest_fight=True)
         if key=='holdE':
+            op=self.visual.begin('charge',self.background,img,stamp)
             self.charge.begin(dispatch,h,opts,valid,shape)
             self.rotation.sent(time.monotonic(),key)
-            self.trace('势能已满，开始蓄力',key)
+            self.trace('势能已满，开始蓄力',key,**op.link())
             return True
         label='本地打轴'
-        sent=dispatch(h,action,Seen(label,action),opts,valid,shape)
+        if key.isdigit():
+            retry=self.switch_op
+            if retry:retry.finish('no_response' if self.expected_slot==int(key) else 'unconfirmed')
+            self.switch_op=None
+            op=UiOperation('combat','switch','target_selected',self.background,
+                           retry_of=retry.op_id if retry and self.expected_slot==int(key) else None)
+        elif key=='tap':
+            op=self.visual.op
+            if not op or op.closed or op.step!='tap':op=self.visual.begin('tap',self.background,img,stamp)
+        else:op=UiOperation('combat','skill_e' if key=='E' else 'skill_q','skill_ready',self.background)
+        try:
+            sent=dispatch(h,action,Seen(label,action),opts,valid,shape)
+        except Exception:
+            if isinstance(self.rotation,ComboAxis):
+                if attempt.pressed:self.rotation.sent(time.monotonic(),key,uncertain=True)
+                else:self.rotation.rejected()
+            if attempt.pressed:op.dispatch('unknown')
+            op.finish('error')
+            raise
+        if op.dispatched:
+            if sent:op.reposts+=1
+            else:
+                self.visual.finish('unconfirmed')
+                op=self.visual.begin('tap',self.background,img,stamp)
+        op.delivered(sent,attempt)
+        if key.isdigit() and sent:self.switch_op,self.expected_slot=op,int(key)
         # A focus change after key-down is not a reason to send a second Q.
         if sent or attempt.pressed:
             now=time.monotonic()
-            self.rotation.sent(now,key)
+            if isinstance(self.rotation,ComboAxis):
+                self.rotation.sent(now,key,uncertain=not sent)
+            else:self.rotation.sent(now,key)
             if key in ('E','Q'):
                 if self.feedback:self.finish_feedback(now,'下一技能已输入，结束复核')
                 self.q_animation=False
                 self.meter_at_cast=self.meter
                 self.feedback=(self.rotation.slot,key,now,0)
+                self.skill_op=op
         else:
             # An input rejected before key-down is not a cast. Re-read the
             # HUD after a short pause. Defense still preempts via control().
             self.blocked_until=time.monotonic()+.18
+            if isinstance(self.rotation,ComboAxis):self.rotation.rejected()
             if key.isdigit():
                 self.rotation.retry_at=self.blocked_until
             else:
                 self.rotation.lit=None
         reason=self.rotation.reason or ('目标切换' if key.isdigit() else '技能或连击')
-        self.trace(reason if sent else '输入未确认',key,pressed=attempt.pressed,sent=bool(sent))
+        self.trace(reason if sent else '输入未确认',key,pressed=attempt.pressed,sent=bool(sent),**op.link())
         return True

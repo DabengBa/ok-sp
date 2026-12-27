@@ -54,6 +54,32 @@ class CoffeeTallPanel(TestCase):
                     img[y:y+h,x:x+w]=35
                     self.assertNotIn(service_screen(gray720(self.bridge.grab())),('score','failed_score'))
 
+    def test_tall_reward_restores_centre_without_moving_payment(self):
+        from affairs import T,gray720,service_screen,visible
+        for w,h in ((1280,800),(1500,937),(1920,1200),(2560,1600)):
+            with self.subTest(size=(w,h)):
+                base=round(w*9/16)
+                extra=h-base
+                a=np.full((h,w,3),32,dtype=np.uint8)
+                for key,delta in [('chest',extra//2),('complete',0),('claim',extra),('fee',extra)]:
+                    t=T[key]
+                    tx,ty=T['xy_'+key]
+                    x,y=round(tx*w/1280),round(ty*base/720)+delta
+                    glyph=cv2.resize(t,(round(t.shape[1]*w/1280),round(t.shape[0]*base/720)))
+                    a[y:y+glyph.shape[0],x:x+glyph.shape[1]]=glyph[:,:,None]
+                a[round(483*base/720)+extra//2:round(503*base/720)+extra//2,
+                  round(610*w/1280):round(650*w/1280)]=200
+                self.bridge.cam.grab.return_value=a
+                self.bridge.dims=None
+                g=gray720(self.bridge.grab())
+                self.assertEqual(service_screen(g),'claim')
+                self.assertTrue(visible(g,'fee',.76,(803,607,885,640)))
+                self.assertGreater(g[493,630],180)
+                self.assertEqual(self.bridge.dims.point(1728,1320),(int(864*w/1280+.5),int(660*base/720+.5)+extra))
+                self.bridge._input.assert_not_called()
+                a[round(276*base/720)+extra//2:round(397*base/720)+extra//2]=32
+                self.assertNotEqual(service_screen(gray720(self.bridge.grab())),'claim')
+
     def light(self,index):
         r=self.rects[index]
         centre=(round((r.x+r.w/2)*1280/2730),round((r.y+r.h/2)*720/1536))

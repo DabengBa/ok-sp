@@ -380,6 +380,7 @@ class RecoveryTests(unittest.TestCase):
         r=DoorRecovery()
         for attempt,start in enumerate((0,60),1):
             r.watch(3,True,start,approaching=True)
+            if attempt==2:r.watch(3,True,start+2,approaching=True,progress=True)
             self.assertFalse(r.watch(3,True,start+20).action)
             self.assertEqual(r.watch(3,True,start+21).action,'menu')
             self.assertFalse(r.repeated)

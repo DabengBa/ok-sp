@@ -19,6 +19,7 @@ class TestAffairsLedger(unittest.TestCase):
 
     def cafe(self,plan,cap=0):
         task=Affairs(Mock(),Mock(),Mock(),plan,Mock())
+        task.bridge.stop.wait.return_value=False
         task.ledger=self.ledger('daily' if plan.daily_activity else 'coffee',cap)
         task.read_bill=Mock(return_value=Bill(42,5,5,10,10000,True))
         return task
