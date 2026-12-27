@@ -3,15 +3,17 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout,
-                               QLabel, QMessageBox, QPushButton, QVBoxLayout, QGridLayout, QGroupBox)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QVBoxLayout)
 
+import child_creds
 import child_startup
 
 SIZES=((1920,1080),(1280,720))
 
 
-def configure_control(rdp,mstsc,width,height):
+def configure_control(rdp,mstsc,width,height,*,credentials=None):
     """Configure only a child connection. Never fall back to normal RDP."""
     if (width,height) not in SIZES:raise ValueError('不支持的子会话分辨率')
     rdp.Server='localhost'
@@ -23,6 +25,12 @@ def configure_control(rdp,mstsc,width,height):
     options.RedirectDrives=False
     options.RedirectPrinters=False
     options.RedirectClipboard=False
+    if credentials:
+        domain,user,password=credentials
+        if user and password is not None:
+            if domain:rdp.Domain=domain
+            rdp.UserName=user
+            options.ClearTextPassword=password
     rdp.SecuredSettings3.KeyboardHookMode=1
     extended=rdp.QueryInterface(mstsc.IMsRdpExtendedSettings)
     extended.Property['ConnectToChildSession']=True
@@ -32,7 +40,7 @@ def configure_control(rdp,mstsc,width,height):
 
 def prepare_viewer():
     # The pinned ok-script view hosts the native ATL control. Use its window
-    # management only, without the upstream credential or certificate helpers.
+    # management only, keeping credentials strictly in Windows Credential Manager.
     try:
         import comtypes.client
     except ModuleNotFoundError as exc:
@@ -42,9 +50,9 @@ def prepare_viewer():
     from ok.ui.qt.child_session import rdp_view
 
     class LocalView(rdp_view.RdpView):
-        def start(self,size):
+        def start(self,size,credentials=None):
             self._create_control()
-            configure_control(self._rdp,rdp_view._mstsc(),*size)
+            configure_control(self._rdp,rdp_view._mstsc(),*size,credentials=credentials)
             self._session_active=True
             self._sync_native_window()
             try:self._rdp.Connect()
@@ -76,7 +84,8 @@ def _prepare(panel,api):
         if not api.is_elevated():
             raise RuntimeError('首次启用 Windows 子会话需要管理员权限。请用管理员身份打开 OK-SP 后再试。')
         if QMessageBox.question(panel,'启用 Windows 子会话？',
-                '此操作会为本机启用 Windows 子会话，关闭助手后仍然有效。不会修改远程桌面证书或保存密码。是否启用？',
+                '此操作会为本机启用 Windows 子会话，关闭助手后仍然有效。不会修改远程桌面证书。'
+                '如需自动登录，请在独立桌面窗口中手动保存凭证至 Windows 凭据管理器。是否启用？',
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return None
         if not api.enable(True) or not api.is_enabled():
             raise RuntimeError('Windows 未启用子会话，请检查系统版本、权限和组策略。')
@@ -109,6 +118,63 @@ def request_desktop(panel):
     if not panel.close():panel.open_child_desktop=False
 
 
+class CredentialDialog(QDialog):
+    """Local dialog storing child-session login in Windows Credential Manager."""
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('子会话自动登录凭证')
+        self.setModal(True)
+        root=QVBoxLayout(self)
+        tip=QLabel('凭证仅加密存入本机 Windows 凭据管理器（OK-SP/ChildSession），'
+                   '不会写入配置文件或日志。')
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+        form=QFormLayout()
+        saved=child_creds.load()
+        default_user=f'{saved[0]}\\{saved[1]}' if (saved and saved[0]) else (
+            saved[1] if saved else child_creds.default_account())
+        self.account=QLineEdit(default_user)
+        self.password=QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setPlaceholderText('输入 Windows 登录密码（留空不保存）')
+        form.addRow('Windows 账号',self.account)
+        form.addRow('登录密码',self.password)
+        root.addLayout(form)
+        buttons=QHBoxLayout()
+        self.clear_button=QPushButton('清除已保存凭证')
+        self.clear_button.clicked.connect(self._clear)
+        self.save_button=QPushButton('保存到凭据管理器')
+        self.save_button.clicked.connect(self._save)
+        self.cancel_button=QPushButton('取消')
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.clear_button)
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.save_button)
+        root.addLayout(buttons)
+
+    def _save(self):
+        account=self.account.text().strip()
+        pwd=self.password.text()
+        if not account or not pwd:
+            QMessageBox.warning(self,'请填写完整','请输入 Windows 账号和密码。')
+            return
+        try:
+            child_creds.save(account,pwd)
+        except Exception as exc:
+            QMessageBox.warning(self,'保存失败',f'无法写入 Windows 凭据管理器：{exc}')
+            return
+        self.accept()
+
+    def _clear(self):
+        try:
+            child_creds.clear()
+        except Exception as exc:
+            QMessageBox.warning(self,'清除失败',f'无法清除已保存凭证：{exc}')
+            return
+        self.accept()
+
+
 class Desktop(QDialog):
     """Viewer only. Game detection and all input run inside the child Windows session."""
     def __init__(self,view,settings=None,host=None):
@@ -132,6 +198,16 @@ class Desktop(QDialog):
         self.connect_button=QPushButton('连接本机子会话')
         self.connect_button.clicked.connect(self.start)
         bar.addWidget(self.connect_button)
+        cred_row=QHBoxLayout()
+        root.addLayout(cred_row)
+        self.auto_login=QCheckBox('使用已保存的凭证自动登录')
+        self.auto_login.setChecked(child_creds.load() is not None)
+        cred_row.addWidget(self.auto_login)
+        self.cred_status=QLabel(child_creds.describe())
+        cred_row.addWidget(self.cred_status,1)
+        self.cred_button=QPushButton('设置凭证')
+        self.cred_button.clicked.connect(self.configure_credentials)
+        cred_row.addWidget(self.cred_button)
         self.intro=QLabel('使用独立桌面\n\n选择分辨率后，点击右上角「连接本机子会话」。\n'
                           '按照 Windows 提示登录，然后在此桌面重新打开 OK-SP 和游戏。\n'
                           '开始任务后可勾选「仅观看」，避免无意操作游戏。')
@@ -179,15 +255,24 @@ class Desktop(QDialog):
         root.addWidget(hint)
         self.view.connected.connect(self.connected)
         self.view.login_complete.connect(self.logged_in)
-        self.view.logon_error.connect(lambda code:self.state.setText(f'请检查 Windows 登录状态（{code}）'))
+        self.view.logon_error.connect(lambda code:self.state.setText(f'请检查 Windows 登录状态或更新已保存凭证（{code}）'))
         self.view.disconnected.connect(self.disconnected)
         self.observe.toggled.connect(self.view.set_view_only)
         self.active=False
+
+    def configure_credentials(self):
+        dlg=CredentialDialog(self)
+        if dlg.exec():
+            has_cred=child_creds.load() is not None
+            self.auto_login.setChecked(has_cred)
+            self.cred_status.setText(child_creds.describe())
 
     def set_active(self,active):
         self.active=active
         self.connect_button.setEnabled(not active)
         self.resolution.setEnabled(not active)
+        self.auto_login.setEnabled(not active)
+        self.cred_button.setEnabled(not active)
         self.options.setVisible(not active)
         self.intro.setVisible(not active)
         self.view.setVisible(active)
@@ -244,7 +329,10 @@ class Desktop(QDialog):
             if self.host:self.observe.setChecked(False)
             self.set_active(True)
             self.state.setText('正在连接本机子会话…')
-            self.view.start(SIZES[self.resolution.currentIndex()])
+            creds=child_creds.load() if self.auto_login.isChecked() else None
+            size=SIZES[self.resolution.currentIndex()]
+            if creds:self.view.start(size,credentials=creds)
+            else:self.view.start(size)
         except Exception as exc:
             if automatic:
                 self.set_active(False)

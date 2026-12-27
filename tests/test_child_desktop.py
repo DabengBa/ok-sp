@@ -46,6 +46,9 @@ class DesktopTests(unittest.TestCase):
         self.api=self.enterContext(patch.object(desktop,'windows')).return_value
         self.api.in_child_session.return_value=(False,'console')
         self.api.is_enabled.return_value=True
+        self.creds=self.enterContext(patch.object(desktop,'child_creds'))
+        self.creds.load.return_value=None
+        self.creds.describe.return_value='未保存凭证'
         self.prepare=self.enterContext(patch.object(desktop,'prepare_viewer',return_value=FakeView))
         self.messages=self.enterContext(patch.object(desktop,'QMessageBox',wraps=QMessageBox))
         self.messages.Yes,self.messages.No=QMessageBox.Yes,QMessageBox.No
@@ -89,6 +92,12 @@ class DesktopTests(unittest.TestCase):
         view.disconnected.emit(12)
         self.panel.child_control.stop.assert_called_once()
         self.assertFalse(host.timer.isActive())
+
+    def test_saved_credentials_passed_only_when_auto_login_checked(self):
+        self.creds.load.return_value=('PC','walkl','pw')
+        host=self.begin()
+        self.assertTrue(host.dialog.auto_login.isChecked())
+        host.dialog.view.start.assert_called_once_with((1920,1080),credentials=('PC','walkl','pw'))
 
     def test_manual_preview_can_connect_before_child_task(self):
         self.panel.child_mode=True

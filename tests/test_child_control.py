@@ -84,6 +84,17 @@ class ChildControlTests(unittest.TestCase):
         for call in extended.Property.__setitem__.call_args_list:
             self.assertNotEqual(call.args, ('AuthenticationLevel', 0))
 
+    def test_explicit_credentials_configure_child_session_safely(self):
+        rdp, mstsc, advanced, extended = self._mocks()
+        configure_control(rdp, mstsc, 1920, 1080, credentials=('DESKTOP-TEST', 'walkl', 's3cret'))
+        self.assertEqual(rdp.Domain, 'DESKTOP-TEST')
+        self.assertEqual(rdp.UserName, 'walkl')
+        self.assertEqual(advanced.ClearTextPassword, 's3cret')
+        self.assertNotIn('AuthenticationLevel', rdp.recorded_assignments())
+        self.assertNotIn('AuthenticationLevel', advanced.recorded_assignments())
+        rdp.Connect.assert_not_called()
+        extended.Property.__setitem__.assert_called_once_with('ConnectToChildSession', True)
+
     def test_child_flag_must_be_acknowledged(self):
         rdp, mstsc, advanced, extended = self._mocks()
         extended.Property.__getitem__.return_value = False
