@@ -234,7 +234,10 @@ def door_objective(v,img,g):
     line=''.join(t for t,_,_ in v.words(img,33,185,216,222,.65,2.5))
     if '选择' in line and '房间' in line:
         if ('门进入' in line or (quality>.63 and '扇门进' in line)
-                or (quality>.73 and line=='选择一扇进入下一房间')):
+                or (quality>.73 and line=='选择一扇进入下一房间')
+                or (re.fullmatch(r'选择一扇门进.?下一房间',line)
+                    and score(g,'exit')>.75 and score(g,'progress')>.75
+                    and score(g,'level')>.75 and not timed_battle(g))):
             return True
     # The floating 补给商店 sign can obscure the entire left half of the
     # objective. Verify the unobscured half independently in the room HUD.

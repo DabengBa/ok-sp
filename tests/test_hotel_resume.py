@@ -17,6 +17,23 @@ class RecoveryTests(unittest.TestCase):
             rows[33]=[]
             self.assertEqual(room_objective(None,self.v,self.img),'')
 
+    def test_door_objective_allows_single_crest_covered_char_with_strong_hud(self):
+        from hotel import door_objective
+        g=np.zeros((720,1280),np.uint8)
+        scores={'doors':.572,'exit':.968,'progress':.928,'level':.797}
+        with patch('hotel.score',side_effect=lambda g,k:scores.get(k,0)),patch('hotel.timed_battle',return_value=''):
+            for line in ('选择一扇门进下一房间','选择一扇门进天下一房间'):
+                self.v.words.side_effect=None
+                self.v.words.return_value=[(line,128,203)]
+                self.assertTrue(door_objective(self.v,self.img,g))
+            # Unrelated text or weak HUD anchors must still be rejected.
+            scores['progress']=.50
+            self.v.words.return_value=[('选择一扇门进下一房间',128,203)]
+            self.assertFalse(door_objective(self.v,self.img,g))
+            scores['progress']=.928
+            self.v.words.return_value=[('选择其他进入下一房间',128,203)]
+            self.assertFalse(door_objective(self.v,self.img,g))
+
     def test_embers_low_progress_door_hud_uses_ocr_instead_of_timed_battle(self):
         from hotel import room_objective
         rows={20:[('6/12',55,111),('640',85,151),('辉煌岁月层级难度IV',103,171),
