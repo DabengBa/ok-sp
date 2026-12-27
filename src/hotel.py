@@ -190,6 +190,11 @@ def room_objective(g,v,img):
     words=v.words(img,32,182,230,225,.82,2)
     if any(re.fullmatch(r'[与写]?[目日]标交互后进行随机事件',s) and abs(x-134)<18 and abs(y-204)<10 for s,x,y in words):
         return 'event'
+    # Avoid repeating door_objective() and PhoneEvent OCR when the lobby HUD
+    # already confirms the exact door objective at high confidence.
+    if (stage=='lobby' and score(g,'doors')>.40
+            and any(s=='选择一扇门进入下一房间' and abs(y-204)<10 for s,x,y in words)):
+        return 'doors'
     objective=any(abs(y-204)<10 and ((s=='开启战斗' and 65<x<105) or
                   (s=='与目标交互后开启战斗' and 100<x<145)) for s,x,y in words)
     if not objective and stage!='approach' and score(g,'start_goal')<=.74:return stage

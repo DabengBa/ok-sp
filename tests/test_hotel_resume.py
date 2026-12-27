@@ -34,6 +34,18 @@ class RecoveryTests(unittest.TestCase):
             self.v.words.return_value=[('选择其他进入下一房间',128,203)]
             self.assertFalse(door_objective(self.v,self.img,g))
 
+    def test_lobby_exact_door_caption_returns_doors_without_extra_ocr(self):
+        from hotel import room_objective
+        calls=[]
+        def read(img,x,*args):
+            calls.append(x)
+            return [('选择一扇门进入下一房间',125,204)] if x==32 else []
+        self.v.words.side_effect=read
+        with patch('hotel.room',return_value='lobby'),patch('hotel.timed_battle',return_value=''), \
+                patch('hotel.score',side_effect=lambda g,k:.65 if k=='doors' else 0):
+            self.assertEqual(room_objective(None,self.v,self.img),'doors')
+        self.assertEqual(calls,[32])
+
     def test_embers_low_progress_door_hud_uses_ocr_instead_of_timed_battle(self):
         from hotel import room_objective
         rows={20:[('6/12',55,111),('640',85,151),('辉煌岁月层级难度IV',103,171),
