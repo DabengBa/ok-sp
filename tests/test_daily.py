@@ -426,6 +426,33 @@ class DailyTakeover(unittest.TestCase):
                         Route.send(r,'click',(300,400),nav_check=lambda img:fresh)
                     self.assertEqual(clicks,[])
 
+    def test_refresh_nav_allows_slow_ocr_on_fresh_capture_but_caps_timeout(self):
+        for ocr_sec,ok in ((1.8,True),(2.7,True),(5.1,False)):
+            r=self.route(budget=120)
+            r.h=1
+            r.epoch=r.stamp=0
+            r.shape=(720,1280)
+            r.valid=Mock(return_value=True)
+            r.wait=Mock()
+            r.last_read_elapsed=0.
+            now=[1.2]
+            def frame():
+                r.stamp=now[0]
+                return 'fresh'
+            def nav_check(img):
+                now[0]+=ocr_sec
+                return (810,660)
+            r.frame=Mock(side_effect=frame)
+            with patch('daily.w.GetForegroundWindow',return_value=1),patch('daily.clock',side_effect=lambda:now[0]), \
+                 patch('daily.perform',return_value=True) as perf:
+                if ok:
+                    Route.send(r,'click',(810,660),nav_check=nav_check)
+                    self.assertEqual(perf.call_count,1)
+                else:
+                    with self.assertRaisesRegex(RuntimeError,'未能复核原目标'):
+                        Route.send(r,'click',(810,660),nav_check=nav_check)
+                    self.assertEqual(perf.call_count,0)
+
     def test_training_navigation_rechecks_after_wait_and_never_replays_a_press(self):
         for target,pressed,success in (((302,401),False,True),((309,400),False,False),
                                        (None,False,False),((300,400),True,False)):

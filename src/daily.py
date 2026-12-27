@@ -696,6 +696,8 @@ class Route:
             if not bg or not cfg['weekly_nav'] or move not in ('left','right'):
                 raise MovementBlocked('周本转向时焦点变化')
             cfg['weekly_reframe']=True
+        read_elapsed=getattr(self,'last_read_elapsed',0.)
+        fresh_limit=max(1.1,(read_elapsed if isinstance(read_elapsed,(int,float)) else 0.)+.8)
         # Only non-payment navigation can renew a decision after the cursor was busy.
         if nav_check:
             shape,epoch=self.shape,self.epoch
@@ -703,9 +705,15 @@ class Route:
             cfg.update(attempt=attempt)
             def refresh_nav(force=False):
                 if not self.valid() or self.shape!=shape or self.epoch!=epoch:return False
-                if not force and clock()-self.stamp<1.1:return True
-                fresh=nav_check(self.frame())
-                return (self.shape==shape and self.epoch==epoch and clock()-self.stamp<1.1
+                if not force and clock()-self.stamp<fresh_limit:return True
+                img=self.frame()
+                capture_stamp=self.stamp
+                check_start=clock()
+                fresh=nav_check(img)
+                check_elapsed=max(0.,clock()-check_start)
+                limit=min(5.0,max(fresh_limit,check_elapsed+.5))
+                return (self.shape==shape and self.epoch==epoch and self.stamp==capture_stamp
+                        and clock()-self.stamp<limit
                         and bool(fresh) and len(fresh)==len(point)
                         and all(abs(a-b)<=5 for a,b in zip(fresh,point)))
         if bg and move=='click' and hotel_button is not None:
@@ -726,8 +734,6 @@ class Route:
                 fresh=nav_check(img) if nav_check else check(self.reader,img)
                 return self.shape==shape and self.epoch==epoch and fresh==point
             if check:cfg['weekly_confirm']=same_prompt
-        read_elapsed=getattr(self,'last_read_elapsed',0.)
-        fresh_limit=max(1.1,(read_elapsed if isinstance(read_elapsed,(int,float)) else 0.)+.8)
         if bg and move=='click' and not cfg.get('weekly_confirm') and hotel_button is None:
             # A short inactive-window press can be silently ignored by UMG.
             # Recheck the age of the decision after waiting for an idle cursor.
