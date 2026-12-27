@@ -166,6 +166,70 @@ class UpdatesTest(unittest.TestCase):
                 else:
                     download.assert_not_called()
 
+    def test_launcher_does_not_start_a_download_for_missing_or_unusable_tags(self):
+        ui.pyappify.app_version='v0.2.28'
+        self.panel.history=SimpleNamespace(currentData=lambda:'v0.2.28')
+        with (patch.object(ui.pyappify,'is_package_install',return_value=True),
+              patch.object(self.u,'download') as download, patch.object(self.u,'check') as check,
+              patch.object(self.u,'select_version') as select):
+            for tag in ('v0.2.14','v0.2.25','../v0.2.29','v0.2.28','',None,'v2.0.0 --flag'):
+                self.u.launcher_version(tag)
+            select.assert_not_called()
+            check.assert_not_called()
+            download.assert_not_called()
+
+    def test_launcher_history_uses_the_existing_confirmation_and_respects_busy_state(self):
+        ui.pyappify.app_version='v0.2.28'
+        self.panel.history=SimpleNamespace(currentData=lambda:'v0.2.27')
+        with (patch.object(ui.pyappify,'is_package_install',return_value=True),
+              patch.object(self.u,'download') as download, patch.object(ui,'QMessageBox') as box,
+              patch.object(ui,'QCheckBox')):
+            self.panel.running=True
+            self.u.launcher_version('v0.2.27')
+            box.assert_not_called()
+            self.panel.running=False
+            box.return_value.clickedButton.return_value=None
+            self.u.launcher_version('v0.2.27')
+            box.return_value.exec.assert_called_once()
+            download.assert_not_called()
+
+    def test_launcher_update_only_offers_the_selected_release(self):
+        ui.pyappify.app_version='v0.2.28'
+        self.panel.preview_updates=ui.QCheckBox(self.panel)
+        entries=[dict(version=tag) for tag in ('v0.2.31','v0.2.29','v0.2.30.dev2')]
+        with (patch.object(ui.pyappify,'is_package_install',return_value=True),
+              patch.object(ui.update_sources,'versions',return_value=entries) as versions,
+              patch.object(self.u,'offer') as offer):
+            for tag in ('v0.2.29','v0.2.30.dev2'):
+                self.u.launcher_version(tag)
+                self.assertTrue(spin(lambda:self.u.check_job is None))
+                self.assertEqual(versions.call_args.args[0],'.dev' in tag)
+                self.assertEqual(self.u.offered['version'],tag)
+                self.assertEqual(list(self.u.available),[tag])
+            offer.reset_mock()
+            self.u.launcher_version('v0.2.33')
+            self.assertTrue(spin(lambda:self.u.check_job is None))
+            self.assertIsNone(self.u.offered)
+            self.assertIn('不可用',self.panel.update_status.text())
+            offer.assert_not_called()
+
+    def test_launcher_check_preferences_do_not_override_disabled_session(self):
+        self.panel.preview_updates=ui.QCheckBox(self.panel)
+        with patch.object(self.u,'check') as check:
+            self.u.startup('MANUAL_UPDATE')
+            check.assert_not_called()
+            self.assertFalse(self.panel.preview_updates.isChecked())
+            self.u.startup('AUTO_UPDATE_PRE_RELEASE')
+            self.assertTrue(self.panel.preview_updates.isChecked())
+            check.assert_called_once_with(quiet=True,include_preview=True)
+            check.reset_mock()
+            self.u.startup('AUTO_UPDATE')
+            check.assert_called_once_with(quiet=True)
+            check.reset_mock()
+            self.panel.auto_update=SimpleNamespace(isChecked=lambda:False)
+            self.u.startup('AUTO_UPDATE_PRE_RELEASE')
+            check.assert_not_called()
+
     def test_background_check_does_not_popup(self):
         with (patch.object(ui.update_sources,'versions',side_effect=ui.update_sources.MirrorUnavailable('超时')),
               patch.object(ui,'QMessageBox') as box):

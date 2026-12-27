@@ -21,6 +21,7 @@ import pyappify
 import i18n
 import update_sources
 import update_proxy
+from launcher_versions import TAG as LAUNCHER_TAG
 from packaging.version import Version, InvalidVersion
 
 RELEASES = "https://github.com/Els00Qan/ok-sp/releases"
@@ -30,6 +31,19 @@ CHECK_MS = 6000      # the startup check gives up after this
 CHECK_TIMEOUT = 6    # seconds without an answer from a source
 STALL_TIMEOUT = 15   # seconds without data before a download is cancelled
 NOTES_LIMIT = 2200   # keep the update dialog compact if a release note grows long
+
+
+def take_launcher_request(packaged, request):
+    """Consume native launcher hints once. A CLI task always takes priority."""
+    view = os.environ.pop('OKSP_LAUNCHER_VIEW', '')
+    tag = os.environ.pop('OKSP_LAUNCHER_VERSION', '')
+    method = os.environ.pop('OKSP_LAUNCHER_METHOD', '')
+    legacy = os.environ.pop('OKSP_OPEN_UPDATES', '') == '1'
+    if not packaged or request:
+        return '', '', ''
+    if view not in ('profiles', 'version'):
+        view = 'updates' if legacy else ''
+    return view, tag if view == 'version' else '', method
 
 
 def newer_entries(entries, preview=False):
@@ -258,9 +272,34 @@ class Updates(QObject):
 
     # --- checking -------------------------------------------------------------
 
-    def startup(self):
-        if self.packaged and self.panel.auto_update.isChecked():
+    def startup(self, method=''):
+        if not self.packaged or not self.panel.auto_update.isChecked() or method == 'MANUAL_UPDATE':
+            return
+        if method == 'AUTO_UPDATE_PRE_RELEASE':
+            if hasattr(self.panel, 'preview_updates'):
+                self.panel.preview_updates.setChecked(True)
+            self.check(quiet=True, include_preview=True)
+        else:
             self.check(quiet=True)
+
+    def launcher_version(self, tag):
+        """Resolve a native selection against this installation before offering it."""
+        if not self.packaged or not pyappify.is_package_install() or self.closing:
+            return
+        if self.busy() or self.check_job or self.job or self.stage or self.installing:
+            self.report('请先停止任务，再切换版本。')
+            return
+        if rollback_target(tag):
+            self.refresh_choices(tag)
+            if self.panel.history.currentData() == tag:
+                self.select_version()
+                return
+        elif (isinstance(tag, str) and LAUNCHER_TAG.fullmatch(tag)
+              and newer_entries([dict(version=tag)], True)):
+            self.panel.preview_updates.setChecked('.dev' in tag)
+            self.check(target=tag)
+            return
+        self.report('所选版本当前不可用，请刷新后重试。')
 
     def refresh_choices(self,selected=None):
         if hasattr(self.panel,'refresh_versions'):
@@ -311,7 +350,7 @@ class Updates(QObject):
             self.report('已切回正式版，可重新检查。')
         self.refresh_choices()
 
-    def check(self, quiet=False, *, source=None):
+    def check(self, quiet=False, *, source=None, include_preview=False, target=None):
         if self.check_job or self.job or self.stage or self.installing or self.closing:
             return
         if not pyappify.app_version:
@@ -328,7 +367,7 @@ class Updates(QObject):
         self.available.clear()
         self.refresh_choices()
         toggle=getattr(self.panel,'preview_updates',None)
-        preview=bool(not quiet and toggle and toggle.isChecked())
+        preview=bool(include_preview or (not quiet and toggle and toggle.isChecked()))
         if toggle:toggle.setEnabled(False)
         self.watch.start(CHECK_MS if quiet else CHECK_MS*3)
 
@@ -336,10 +375,17 @@ class Updates(QObject):
             try:
                 entries = update_sources.versions(preview, CHECK_TIMEOUT, cancel, source)
                 options=newer_entries(entries,preview)
+                if target is not None:
+                    options=[e for e in options if e['version']==target]
+                    if not options:
+                        self.checked.emit(cancel, None, '所选版本当前不可用，请刷新后重试。')
+                        return
             except InterruptedError:
                 return
             except update_sources.MirrorUnavailable as e:
-                self.checked.emit(cancel, None, update_sources.MirrorUnavailable(str(e)))
+                # A generic source fallback must not offer a different release.
+                error = "Mirror 酱 · " + str(e) if target else update_sources.MirrorUnavailable(str(e))
+                self.checked.emit(cancel, None, error)
             except Exception as e:
                 self.checked.emit(cancel, None, "检查失败 · " + (str(e) or type(e).__name__))
             else:
