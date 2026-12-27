@@ -72,6 +72,8 @@ def snapshot(panel,task):
     if task=='command':
         import sys
         result['args']=sys.argv[1:]
+        if getattr(panel,'manager_close_task','') in ('daily','hotel'):
+            result['manager_close_task']=panel.manager_close_task
     return result
 
 
@@ -86,6 +88,10 @@ def apply_request(p,data):
         from task_plan import command
         args=command(data['args'])
         if not args or args.check_config:raise ValueError('无效的管家任务')
+        close=data.get('manager_close_task','')
+        if close and (close not in ('daily','hotel') or close!=args.task or not args.exit or args.close_game):
+            raise ValueError('退出游戏请求与管家任务不符')
+        p.manager_close_task=close
         p.managed_task=args.exit
         p._prepared_task=args.task
         if getattr(p,'window_guard',None):p.window_guard.requested=args.resolution or ''

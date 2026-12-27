@@ -222,14 +222,55 @@ def estate_roster(g):
     return ('pick'+str(count+1),*available[0])
 
 
-def _estate_income_visible(img,g,reader):
-    if has(g,'estate_income',.82):return True
-    if reader is None:return False
+# The chart is common to the two languages. On a cooldown it moves to
+# the left of the timer and the gold background and orange dot disappear.
+_INCOME_PARTS={
+    'chart':T['estate_income'][:,1:19],
+    # The same icon and 可领取 glyphs appear on the dimmer grey timer.
+    # Keep its softer stencils local to this small status strip.
+    'timer_chart':cv2.GaussianBlur(T['estate_income'][:,1:19],(5,5),.72),
+    'timer_words':cv2.GaussianBlur(T['estate_income'][:,54:94],(5,5),.72),
+}
+
+
+def _estate_income_state(img,g,reader):
+    """On a verified city page, distinguish an actionable badge from a timer.
+
+    An unreadable label is neither permission to click nor proof of receipt.
+    """
+    if has(g,'estate_income',.82):return 'ready'
+    chart=visible_point(g,'chart',.82,(176,60,233,93),_INCOME_PARTS)
+    if chart:
+        # OCR sometimes joins the chart to "Available". Require all three
+        # features before using the icon without a readable label.
+        y=chart[1]
+        b,green,r=cv2.split(img[y-7:y+8,223:278].astype(np.int16))
+        gold=(r>180)&(green>140)&(r-b>40)
+        b,green,r=cv2.split(img[y-2:y+11,280:296].astype(np.int16))
+        orange=(r>167)&(r-b>83)&(green>58)&(green<169)
+        if np.count_nonzero(gold)>180 and np.count_nonzero(orange)>24:
+            return 'ready'
+    timer=visible_point(g,'timer_chart',.78,(119,60,168,93),_INCOME_PARTS)
+    if timer:
+        # The longer Chinese timer starts about 50 px left of the gold
+        # control. Match both ends and require content in the time field.
+        x,y=timer
+        digits=img[y-7:y+8,x+16:x+49]
+        if (visible(g,'timer_words',.78,(x+62,y-10,x+111,y+10),_INCOME_PARTS)
+                and digits.std()>22 and np.ptp(digits.mean(axis=(0,1)))<25):
+            return 'cooldown'
+    if reader is None:return None
     try:
-        rows=reader.words(img,160,50,330,102,.80,2)
-        text=''.join(re.sub(r'\s+','',s) for s,_,_ in rows)
-    except Exception:return False
-    return '当前可领取' in text or ('可领取' in text and len(text)<=8)
+        rows=list(reader.words(img,160,50,330,102,.80,2))
+    except Exception:return None
+    if not rows or not all(160<=x<=310 and 65<=y<=88 for _,x,y in rows):return None
+    if max(y for _,_,y in rows)-min(y for _,_,y in rows)>6:return None
+    text=''.join(game_text.token(s) for s,_,_ in sorted(rows,key=lambda row:row[1]))
+    if not timer and text in ('当前可领取','當前可領取','available'):return 'ready'
+    if re.fullmatch(r'(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?:后可领取收益|後可領取收益)',text):
+        return 'cooldown'
+    if timer and re.search(r'\d{1,2}:[0-5]\d',text) and not game_text.risk(rows):
+        return 'cooldown'
 
 
 def _empty_assist_slot(rows):
@@ -268,6 +309,7 @@ def estate_action(img,reader,claimed=False,income_pending=False,started=False):
     if income_pending and has(g,'got'):
         return ('income_close',640,661) if has(g,'dismiss',.68) else None
     state=estate_page(g)
+    if income_pending and state!='estate_city':return None
     if state=='estate_report':
         # Clicking the completed icon can go straight to the report.
         # Require the report, its Close button and the exact gold action.
@@ -276,13 +318,13 @@ def estate_action(img,reader,claimed=False,income_pending=False,started=False):
         if game_text.risk(rows) or _COST.search(game_text.warning_text(rows)):return ('manual',0,0)
         return ('repeat',810,659)
     if state=='estate_city':
-        if _estate_income_visible(img,g,reader):
-            return ('income',237,76)
+        income=_estate_income_state(img,g,reader)
+        if income=='ready':return ('income',237,76)
+        if income!='cooldown':return None
         if started:
             if has(g,'estate_icon') and not has(g,'estate_done_note'):return ('verify',1225,110)
             return None
         return ('open',1225,110)
-    if income_pending:return None
     if state=='estate_team':return estate_roster(g)
     if state=='estate_list' and _wide_assist_list(g):
         return _wide_assist_action(img,g,reader,started)
@@ -1215,7 +1257,9 @@ def bill(v,img):
     if _fee_conflict(''.join(s for s,_,_ in rows)):return None
     charges={}
     for s,x,y in rows:
-        m=re.fullmatch(r'消耗[^\w]{0,3}(\d{2,3})获取(2倍)?奖励',number(s))
+        # number() normalizes the printed ×, OCR X and x to the same
+        # letter. Allow one multiplier only immediately before the fee.
+        m=re.fullmatch(r'消耗[^\w]{0,3}x?([1-9][0-9]{1,2})获取(2倍)?奖励',number(s))
         if not m and '消耗' in s:return None
         if m:
             slot=2 if m[2] else 1

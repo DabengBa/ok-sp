@@ -7,7 +7,7 @@ from PySide6.QtCore import Signal
 from training_batch import TrainingProgress
 from silver_match import ITEMS, TARGETS
 import cv2
-from actions import BasicAttack, InputAttempt, down, perform, background_input, background_combat
+from actions import BasicAttack, InputAttempt, down, perform, background_input, background_combat, background_dropdown
 from combat import Guard, SimpleModeWatch, active, combat_frame_limit, defense_strip
 from combat_health import HoldWatch
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
@@ -18,7 +18,7 @@ import game_exit
 from viewport import Viewport, client_point, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, CaptureUnavailable, StaleFrame, binding, game_identity, is_game, locate, read_only, w
-from simple_combat import Setup, verified_this_run, remember_verified
+from simple_combat import ARROW_X, EXPANSIONS, Setup, verified_this_run, remember_verified
 from vision import Vision, Seen, interaction_label
 from ui_guard import StableRegion, UiOperation, hotel_handoff, note_gesture, trace_ui
 
@@ -199,6 +199,11 @@ class Ledger:
         self.confirmed=0
         self.leisure=0
         self.free_claims=0
+        # A capture restart replaces Route but must not grant two more
+        # attempts or count the same left-hand receipt again.
+        self.income_clicks=0
+        self.income_confirmed=False
+        self.estate_dispatched=False
         self.coffee_skipped=False
         self.completed_steps=set()
         self.item_used=False
@@ -803,7 +808,8 @@ class Route:
             return s if s in names else None
         return wait_observation(self,check,'未识别到预期页面',timeout)
 
-    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False,page_check=None):
+    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,nav_label='',weekly_reframe=False,
+             page_check=None,click_attempt=None,dropdown_owner=None):
         original=vars(self).get('run_identity')
         menu=move=='menu'
         step='menu' if menu else 'input'
@@ -822,6 +828,9 @@ class Route:
             raise RuntimeError('仅前台输入 · 游戏已切至后台，已取消本次操作')
         cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
                  cursor_sync=self.plan.cursor_sync,mouse_guard=self.plan.mouse_guard,allow_covered_input=self.plan.background)
+        if dropdown_owner is not None:
+            if not bg or move!='click' or not page_check:raise StaleFrame('战斗设置 · 窗口状态已变化')
+            cfg['dropdown_owner']=dropdown_owner
         if weekly_reframe:
             if not bg or not cfg['weekly_nav'] or move not in ('left','right'):
                 raise MovementBlocked('周本转向时焦点变化')
@@ -829,7 +838,7 @@ class Route:
         # Only non-payment navigation can renew a decision after the cursor was busy.
         if nav_check:
             shape,epoch=self.shape,self.epoch
-            attempt=InputAttempt()
+            attempt=click_attempt if click_attempt is not None else InputAttempt()
             cfg.update(attempt=attempt)
             def refresh_nav(force=False):
                 if not self.valid() or self.shape!=shape or self.epoch!=epoch:return False
@@ -872,8 +881,9 @@ class Route:
                 return (self.shape==shape and self.epoch==epoch and self.valid()
                         and clock()-self.stamp<1.1 and target==point)
             if not same_page():
-                raise RuntimeError('咖啡工坊 · 页面或按钮已变化，已取消点击')
+                raise RuntimeError('日常 · 页面或按钮已变化，已取消点击')
             cfg['refresh']=same_page
+            if click_attempt is not None:click_attempt.before_press=same_page
         sender=background_input if bg else perform
         def route_label():
             # Retain only bounded categories. HWND, screen coordinates and
@@ -916,16 +926,17 @@ class Route:
         if nav_check:
             scrolling=move in ('scroll_down','scroll_up')
             cfg['training_strip']=scrolling and self.plan.group=='行装整顿'
-            action='滚动副本列表' if scrolling else '再来一次' if point==(810,660) else f'副本列表点击 {point}'
+            action=nav_label or ('历练 · 滚动副本列表' if scrolling else '历练 · 再来一次'
+                                  if point==(810,660) else f'历练 · 副本列表点击 {point}')
             for retry in range(2):
                 if not refresh_nav(force=bool(retry) or point in ((1087,658),(994,659))):
-                    raise RuntimeError(f'历练 · {action} · 未能复核原目标，已取消输入')
+                    raise RuntimeError(f'{action} · 未能复核原目标，已取消输入')
                 if dispatch(self.h,move,seen,cfg,self.valid,self.shape):break
                 if retry or attempt.pressed or attempt.switched or attempt.cursor_wait_timeout or not self.valid():
                     reason=('前后台切换' if attempt.switched else '鼠标等待超时' if attempt.cursor_wait_timeout
                             else '按下后窗口状态变化' if attempt.pressed else '窗口或输入不可用')
-                    raise RuntimeError(f'历练 · {action} · {reason}')
-                self.note(f'历练 · {action}未发出，重新核对当前页面')
+                    raise RuntimeError(f'{action} · {reason}')
+                self.note(f'{action}未发出，重新核对当前页面')
                 self.wait(.2)
         else:
             if menu and original:step=route_label()
@@ -933,7 +944,8 @@ class Route:
             stale=age>1.1
             op=hotel_handoff()
             if op:op.background=bool(bg)
-            if op or menu:cfg['attempt']=InputAttempt()
+            if click_attempt is not None:cfg['attempt']=click_attempt
+            elif op or menu or move=='click':cfg['attempt']=InputAttempt()
             try:
                 sent=not stale and dispatch(self.h,move,seen,cfg,self.valid,self.shape)
             except Exception as exc:
@@ -951,7 +963,7 @@ class Route:
             if op:
                 if stale:op.finish('stale_frame')
                 else:op.delivered(sent,cfg['attempt'])
-            elif move=='click':note_gesture(bg,sent,stale=stale)
+            elif move=='click':note_gesture(bg,sent,cfg['attempt'],stale=stale)
             if not sent:
                 if menu:
                     if stale:
@@ -983,11 +995,20 @@ class Route:
                     raise RuntimeError('日常 · 返回键未发出，请检查窗口状态和手动按键')
                 if move in ('turn_left','turn_right','walk','near','left','right','back'):
                     raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
+                if move=='click':
+                    attempt=cfg['attempt']
+                    reason=('已按下，结果待核对' if attempt.pressed else
+                            '识别画面过期，未按下' if stale else
+                            '前后台切换，未按下' if attempt.switched else
+                            '鼠标等待超时，未按下' if attempt.cursor_wait_timeout else
+                            '鼠标已移动，未按下' if attempt.cursor_moved else
+                            '未按下，请核对游戏窗口、手动按键和权限')
+                    raise RuntimeError(f'日常 · 点击未完成 · {reason} · 输入前帧龄 {round(age*1000)} 毫秒')
                 raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
 
-    def click(self,x,y,*,nav_check=None):
-        self.send('click',(x,y),nav_check=nav_check)
+    def click(self,x,y,*,nav_check=None,nav_label=''):
+        self.send('click',(x,y),nav_check=nav_check,nav_label=nav_label)
 
     def coffee_click(self,point,check):
         self.send('click',point,page_check=check)
@@ -1093,17 +1114,15 @@ class Route:
         elif initial not in dv.ESTATE:
             self.menu('estate')
         sent=set()
-        income_clicks=0
-        income_counted=False
-        income_done=False
-        started=False
+        book=self.book
+        started=book.estate_dispatched and not income_retry
         collected=False
         for _ in range(20):
             idle_since=None
             def read(img):
                 nonlocal idle_since
-                action=dv.estate_action(img,self.reader,'collect' in sent,
-                                        'income' in sent and not income_done,started)
+                pending=book.income_clicks>0 and not book.income_confirmed
+                action=dv.estate_action(img,self.reader,'collect' in sent,pending,started)
                 # An occupied or disabled row may have no actionable label.
                 # Give the overview time to populate. Only skip a fresh list,
                 # never a pending reward, roster change or dispatch result.
@@ -1115,27 +1134,37 @@ class Route:
                     return None
                 idle_since=None
                 if not action:return None
-                if income_retry and action[0] not in ('income','income_close','open','busy','manual'):
+                if income_retry and action[0] not in ('income','income_close','open'):
                     return None
                 if action[0]=='income':
-                    if income_clicks<2:return action
-                    raise RuntimeError('一键派遣 · 已两次点击左上角地产收益，仍未确认领取，已暂停')
+                    # A receipt may fade back into a stale copy of the badge.
+                    return None if book.income_confirmed else action
                 if action[0] in sent:return None
                 # After dispatch, the only accepted transition is an active
                 # countdown with 召回. Do not issue another team or repeat.
                 if started and action[0] not in ('busy','verify','income_close'):return None
                 return action
-            op,x,y=self.stable(read,'一键派遣 · 未确认协助画面，未重复派遣或召回',timeout=15)
-            if op=='income':income_clicks+=1
-            if op=='income_close':income_done=True
-            if op=='open' and 'income' in sent:
-                self.note('一键派遣 · 已检查左上角收益，继续右侧协助')
-            if 'income' in sent and not income_counted and op in ('open','verify','busy'):
-                income_counted=True
+            try:
+                op,x,y=self.stable(read,'一键派遣 · 未确认协助画面，未重复派遣或召回',timeout=15)
+            except ObservationTimeout as exc:
+                if book.income_clicks and not book.income_confirmed:
+                    raise roam.ReviewRequired('一键派遣 · 未确认左上角地产收益到账，请核对领取结果') from exc
+                if started:
+                    raise roam.ReviewRequired('一键派遣 · 未能确认派遣结果，已暂停，未重复派遣') from exc
+                if income_retry or dv.estate_page(dv.gray(self.frame()))=='estate_city':
+                    raise roam.ReviewRequired('一键派遣 · 未看清左上角地产收益或倒计时，请核对城市地产页') from exc
+                raise
+            if op=='income' and book.income_clicks>=2:
+                raise roam.ReviewRequired('一键派遣 · 已两次点击左上角地产收益，仍未确认领取，已暂停')
+            # Only a receipt or a verified city cooldown can confirm a claim.
+            # The state of the assistance team says nothing about the income.
+            if book.income_clicks and not book.income_confirmed and op in ('income_close','open','verify'):
+                book.income_confirmed=True
                 self.free+=1
-            if 'income' in sent and op in ('open','verify','busy'):
-                income_done=True
-            if income_retry and op in ('open','busy'):
+                self.note('一键派遣 · 已确认领取左上角地产收益')
+            elif op in ('open','verify') and not book.income_clicks:
+                self.note('一键派遣 · 左上角地产收益还在倒计时')
+            if income_retry and op=='open':
                 # This pass only revisits 城市地产 to collect the left-top
                 # income; never open the assistance list or dispatch again.
                 self.home()
@@ -1143,10 +1172,15 @@ class Route:
             if 'collect' in sent and not collected and op in ('dismiss','offer','repeat','busy'):
                 collected=True
                 self.free+=1
-            if op=='busy':
-                self.note('一键派遣 · '+('派遣成功，已确认进行中' if started else '队伍正在协助，跳过'))
+            if op in ('busy','manual'):
+                if op=='manual':
+                    if dv.navigation(self.frame())!='estate_list':
+                        raise roam.ReviewRequired('一键派遣 · 需要手动确认角色或奖励，已暂停')
+                    self.note('一键派遣 · 没有可确认的免费操作，跳过')
+                else:
+                    self.note('一键派遣 · '+('派遣成功，已确认进行中' if started else '队伍正在协助，跳过'))
                 self.home()
-                if 'income' not in sent and not income_retry:
+                if not book.income_confirmed and not sent.intersection(('open','verify')) and not income_retry:
                     # Starting from the report / team page can finish dispatch
                     # before we ever see 城市地产. Re-enter once from the world
                     # to collect its top-left income; the active team is left
@@ -1154,12 +1188,6 @@ class Route:
                     self.note('一键派遣 · 返回城市地产补领左上角地产收益')
                     Route.estate(self,'world',income_retry=True)
                 return
-            if op=='manual':
-                if dv.navigation(self.frame())=='estate_list':
-                    self.note('一键派遣 · 没有可确认的免费操作，跳过')
-                    self.home()
-                    return
-                raise RuntimeError('一键派遣 · 需要手动确认角色或奖励，已暂停')
             labels={'income':'领取左上角地产收益','income_close':'关闭地产收益页',
                     'open':'打开右侧协助总览','collect':'领取已完成的协助奖励','dismiss':'关闭奖励页',
                     'offer':'打开空闲协助','pick1':'选择第一位可用角色','pick2':'选择第二位可用角色',
@@ -1173,11 +1201,38 @@ class Route:
                 epoch=self.epoch
                 if read(self.frame())!=(op,x,y) or self.epoch!=epoch:
                     raise roam.ReviewRequired('一键派遣 · 空位或协助按钮已变化，未打开派遣页，请手动核对')
-            self.note('一键派遣 · '+labels[op])
+            if op=='income' and book.income_clicks:
+                self.note('一键派遣 · 补点左上角地产收益')
+            else:
+                self.note('一键派遣 · '+labels[op])
             sent.add(op)
             started=started or op in ('begin','repeat')
             delay=.14 if op.startswith('pick') else .9 if op=='income' else .38
-            self.send('click',(x,y),delay)
+            if op not in ('income','income_close','open','verify','begin','repeat'):
+                self.send('click',(x,y),delay)
+                continue
+            def same_city_button(img,target=(op,x,y),dispatched=started):
+                current=dv.estate_action(img,self.reader,income_pending=True,started=dispatched)
+                if current==target:return target[1:]
+            if op in ('open','verify'):
+                # Only navigation can retry a refusal before DOWN. Keep the
+                # city-page check after hover, even on the second attempt.
+                self.send('click',(x,y),delay,nav_check=same_city_button,nav_label='一键派遣 · '+labels[op],
+                          page_check=same_city_button,click_attempt=InputAttempt())
+                continue
+            dispatch=op in ('begin','repeat')
+            attempt=InputAttempt()
+            delivered=False
+            try:
+                self.send('click',(x,y),delay,page_check=None if dispatch else same_city_button,
+                          click_attempt=attempt)
+                delivered=True
+            finally:
+                # An exception after mouse-down (e.g. a focus switch during
+                # release) must not restore the click budget on the next grab.
+                if delivered or attempt.pressed:
+                    if op=='income':book.income_clicks+=1
+                    if dispatch:book.estate_dispatched=True
         raise RuntimeError('一键派遣 · 未能确认派遣结果')
 
     def stages(self):
@@ -1196,8 +1251,12 @@ class Route:
     def pass_page(self,tab):
         # Page artwork can appear while tab switching is still disabled.
         for _ in range(2):
-            if self.page(*PASS)==tab:break
-            self.click(593 if tab=='pass_tasks' else 532,43)
+            source=self.page(*PASS)
+            if source==tab:break
+            point=(593 if tab=='pass_tasks' else 532,43)
+            def same_tab(img,source=source):
+                if dv.navigation(img)==source:return point
+            self.click(*point,nav_check=same_tab,nav_label='侦探行令 · 切换页签')
             self.wait(.40)
         self.page(tab)
         return self.stable(lambda img:dv.pass_reward(img,tab,self.reader),'侦探行令有红点，但未确认「一键收取」，请手动查看')
@@ -1329,6 +1388,35 @@ class Route:
             self.note('100 点档已领' if full else '已检查当前可领档位，不等待活跃增长')
             return full
 
+    def _setting_click(self,setup,step,owner=None):
+        def same_control(img):
+            if setup.propose(img)==step:return step.x,step.y
+        self.send('click',(step.x,step.y),0,page_check=same_control,dropdown_owner=owner)
+        setup.record(step,clock())
+
+    def _background_setting(self,task,setup,step):
+        # WM_ACTIVATEAPP(False) can dismiss the popup. Keep only the game
+        # notification paired. Neither the mouse hook nor the cursor is held
+        # while observing the result, and no coordinates are reused on change.
+        epoch=self.epoch
+        with background_dropdown(self.h,self.valid) as owner:
+            self._setting_click(setup,step,owner)
+            end=clock()+1.6
+            while clock()<end:
+                self.wait(.10)
+                frame=self.frame()
+                if self.epoch!=epoch or not self.last_background or clock()>=end:return
+                candidate=setup.propose(frame)
+                if not candidate or candidate.label!=EXPANSIONS[step.label]:
+                    setup.last=None
+                    setup.count=0
+                    continue
+                option=setup.observe(frame,clock(),candidate)
+                if option:
+                    self.note(task+' · 后台已确认下拉选项 · '+option.label)
+                    self._setting_click(setup,option,owner)
+                    return
+
     def setup(self,task='历练'):
         if verified_this_run():
             self.note(task+' · 本次运行已核对简化模式，跳过重复检测')
@@ -1354,9 +1442,19 @@ class Route:
                 self.note(task+' · 已退出战斗设置，确认回到大世界')
                 return
             if step and setup.propose(self.frame())==step:
-                self.note(task+' · '+step.label)
-                self.send(step.action,(step.x,step.y) if step.x else (),0)
-                setup.record(step,clock())
+                if step.label in EXPANSIONS:
+                    label=step.label+(' · 原行仍收起，复核后点箭头' if step.x==ARROW_X else ' · 等待下拉选项')
+                elif setup.history and setup.history[-1].label in EXPANSIONS:
+                    label='已确认下拉选项 · '+step.label
+                else:label=step.label
+                self.note(task+' · '+label)
+                if step.label in EXPANSIONS and self.last_background and self.plan.cursor_sync:
+                    self._background_setting(task,setup,step)
+                elif step.label in EXPANSIONS or step.label in EXPANSIONS.values():
+                    self._setting_click(setup,step)
+                else:
+                    self.send(step.action,(step.x,step.y) if step.x else (),0)
+                    setup.record(step,clock())
             self.wait(.12)
         raise RuntimeError('未能核对自动战斗设置')
 
@@ -1560,8 +1658,13 @@ class Route:
                     self.book.weekly_trial=True
             if plan.tier in (0,rank):
                 self.note(f'进入 {name} · {dv.TIER[rank]} · 现有 {available} 点')
-                self.click(1110,660)
-                if weekly:self.weekly_party()
+                if weekly:
+                    self.click(1110,660)
+                    self.weekly_party()
+                else:
+                    def same_detail(img):
+                        if dv.detail(self.reader,img)==verified:return (1110,660)
+                    self.click(1110,660,nav_check=same_detail,nav_label='历练 · 进入副本')
                 return
             if not attempt:
                 self.note(f'历练 · {name} · 从{dv.TIER[rank]}切换到{dv.TIER[plan.tier]}')
@@ -2137,6 +2240,7 @@ class Daily(Entry):
     def begin(self,plan,path,folder):
         if self.thread and self.thread.is_alive():return False
         self.plan=plan
+        self.completed_identity=None
         self.close_assistant=False
         self.book=Ledger(plan)
         self.warned_gates.clear()
@@ -2168,41 +2272,26 @@ class Daily(Entry):
         return '日常已停止 · '+self.book.summary()
 
     def finish(self,h,identity,result):
+        self.completed_identity=self.run_identity
         if not self.plan.exit_after:return result
         self.progress.emit('每日任务完成 · 3 秒后退出游戏、启动器和助手，F8 取消')
         def cancel(delay):
             return self.stop.wait(delay) or down(0x77)
-        for _ in range(30):
-            if cancel(.1):return result+' · 已取消退出'
-        try:
-            if (not is_game(h) or owner(h)!=identity or read_only(h)
-                    or (self.run_identity and game_identity(h)!=self.run_identity)):
-                return result+' · 游戏窗口变化，未退出'
-            targets=game_exit.snapshot(identity[1],getattr(self,'game_launcher_path',None))
-            if cancel(0):return result+' · 已取消退出'
-            if (not is_game(h) or owner(h)!=identity or not targets[0].is_running()
-                    or (self.run_identity and game_identity(h)!=self.run_identity)):
-                return result+' · 游戏窗口变化，未退出'
-            w.PostMessage(h,0x0010,0,0)  # WM_CLOSE
-            for _ in range(120):
-                if cancel(.1):return result+' · 已取消退出助手'
-                if not w.IsWindow(h) or owner(h)!=identity:
-                    self.progress.emit('游戏窗口已关闭 · 正在清理游戏与官方启动器进程')
-                    note=game_exit.cleanup(targets,cancel)
-                    if note:return result+' · '+note+'，已保留助手'
-                    self.close_assistant=True
-                    return result
-        except Exception as exc:
-            # The route already completed. Never retry it on a shutdown error.
-            return result+f' · 退出未完成，已保留助手（{exc}）'
-        return result+' · 需要手动确认退出游戏，已保留助手'
+        note=game_exit.close_client(h,identity,self.run_identity,getattr(self,'game_launcher_path',None),
+                                    cancel,self.progress.emit)
+        if note:return result+' · '+note+'，已保留助手'
+        self.close_assistant=True
+        return result
 
     def loop(self,path,folder):
         if self.stop.is_set():return self.stopped()
         if self.book.pending or (self.ledger is not None and self.ledger.pending):
             raise roam.ReviewRequired('上次日常账单待核对，未重新进入游戏或继续操作')
         msg=super().loop(path,folder)
-        if msg!=READY or (self.plan.launch_only and not self.plan.exit_after):return msg
+        if msg!=READY:return msg
+        if self.plan.launch_only and not self.plan.exit_after:
+            self.completed_identity=self.run_identity
+            return msg
         h=locate()
         if not h:return '请先进入游戏大世界，或勾选启动游戏'
         if ((self.run_identity and game_identity(h)!=self.run_identity)

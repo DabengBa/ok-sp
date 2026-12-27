@@ -275,6 +275,35 @@ class DailyTakeover(unittest.TestCase):
                 win.SetForegroundWindow.assert_not_called()
                 win.SetCursorPos.assert_not_called()
 
+    def test_background_settings_only_choose_a_verified_matching_option(self):
+        from contextlib import nullcontext
+        from simple_combat import Setup
+        from tests.test_defense import settings
+        for result in ('opened','closed','changed','other_row'):
+            r=self.route(budget=60)
+            r.h=10
+            r.epoch=1
+            r.last_background=True
+            setup=Setup()
+            closed=settings(795,'off')
+            opened=settings(795,'off',opened=True,selected='off')
+            step=setup.propose(closed)
+            r.wait=Mock()
+            def frame():
+                if result=='changed':r.epoch+=1
+                if result=='closed':return closed
+                if result=='other_row':return settings(795,'on')
+                return opened
+            r.frame=frame
+            with (self.subTest(result=result),patch('daily.clock',side_effect=lambda:.11*r.wait.call_count),
+                  patch('daily.background_dropdown',return_value=nullcontext((22,33)))):
+                r._background_setting('历练',setup,step)
+                expected=[(1087,319)]
+                if result=='opened':expected.append((1087,377))
+                self.assertEqual([c.args[1] for c in r.send.call_args_list],expected)
+                self.assertTrue(all(c.kwargs['dropdown_owner']==(22,33) for c in r.send.call_args_list))
+                self.assertLessEqual(r.wait.call_count,16)
+
     def test_setup_esc_returns_directly_or_through_menu(self):
         from tests.test_defense import settings,exit_frame
         for via_menu in (True,False):
@@ -458,6 +487,66 @@ class DailyTakeover(unittest.TestCase):
                     with self.assertRaises(RuntimeError):Route.send(r,'click',(300,400),nav_check=check)
                 self.assertEqual(bg.call_count,2 if success else 1)
                 self.assertEqual(check.call_count,0 if pressed else 1)
+
+    def test_estate_overview_retries_only_a_confirmed_refusal_before_down(self):
+        from actions import InputAttempt
+        point=(1225,110)
+        for event in ('refused','pressed','switched','cursor_wait_timeout','different_page','twice'):
+            with self.subTest(event=event):
+                r=self.route()
+                r.h=1
+                r.epoch=r.stamp=0
+                r.shape=(720,1280)
+                r.valid=Mock(return_value=True)
+                r.wait=Mock()
+                r.frame=Mock(return_value='city')
+                attempt=InputAttempt()
+                check=Mock(return_value=point)
+                def dispatch(h,move,seen,cfg,*args):
+                    self.assertIs(cfg['attempt'],attempt)
+                    self.assertTrue(attempt.before_press())
+                    if event=='different_page':check.return_value=None
+                    if event in ('pressed','switched','cursor_wait_timeout'):setattr(attempt,event,True)
+                    return event=='refused' and bg.call_count==2
+                with (patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.clock',return_value=.05),
+                      patch('daily.background_input',side_effect=dispatch) as bg):
+                    def send():
+                        Route.send(r,'click',point,nav_check=check,nav_label='一键派遣 · 打开右侧协助总览',
+                                   page_check=check,click_attempt=attempt)
+                    if event=='refused':send()
+                    else:
+                        with self.assertRaises(RuntimeError):send()
+                    self.assertEqual(bg.call_count,2 if event in ('refused','twice') else 1)
+
+    def test_claim_never_retries_locally_and_reports_whether_down_was_sent(self):
+        for event,reason in (('stale','画面过期'),('pressed','已按下'),('cursor_moved','鼠标已移动'),
+                             ('cursor_wait_timeout','等待超时'),('switched','前后台切换'),('none','未按下')):
+            r=self.route()
+            r.h=1
+            r.epoch=r.stamp=0
+            r.shape=(720,1280)
+            r.valid=Mock(return_value=True)
+            r.wait=Mock()
+            def refused(h,move,seen,cfg,*args):
+                if event!='none':setattr(cfg['attempt'],event,True)
+                return False
+            with (self.subTest(event=event),patch('daily.w.GetForegroundWindow',return_value=2),
+                  patch('daily.clock',return_value=1.2 if event=='stale' else .15),
+                  patch('daily.background_input',side_effect=refused) as bg):
+                with self.assertRaisesRegex(RuntimeError,reason+'.*输入前帧龄'):
+                    Route.send(r,'click',(754,510))
+                self.assertEqual(bg.call_count,0 if event=='stale' else 1)
+
+    def test_pass_tab_recheck_rejects_a_different_page(self):
+        r=self.route()
+        r.page.side_effect=['pass_track','pass_tasks','pass_tasks']
+        r.wait=Mock()
+        Route.pass_page(r,'pass_tasks')
+        self.assertEqual(r.click.call_count,1)
+        check=r.click.call_args.kwargs['nav_check']
+        with patch.object(dv,'navigation',side_effect=['pass_track','pass_tasks','world',None]):
+            self.assertEqual(check(None),(593,43))
+            for _ in range(3):self.assertIsNone(check(None))
 
     def test_resumed_detail_checks_name_before_entering(self):
         r=self.route(budget=60)
@@ -907,7 +996,12 @@ class Budgets(unittest.TestCase):
         r.todo.assert_not_called()
         Route.enter(r)
         r.open_gate.assert_not_called()
-        r.click.assert_called_once_with(1110,660)
+        self.assertEqual(r.click.call_count,1)
+        self.assertEqual(r.click.call_args.args,(1110,660))
+        check=r.click.call_args.kwargs['nav_check']
+        with patch.object(dv,'detail',side_effect=[detail,(plan.name,3,30,127),(plan.name,2,30,97),None]):
+            self.assertEqual(check(None),(1110,660))
+            for _ in range(3):self.assertIsNone(check(None))
         r=Mock(plan=plan,book=Ledger(plan))
         r.stable.side_effect=['open',(plan.name,2,30,13)]
         self.assertFalse(Route.select(r))
@@ -1790,6 +1884,34 @@ class RewardSearchFeedback(unittest.TestCase):
         self.finder.step(self.route,self.img,9)
         self.assertEqual(len(self.moves()),4)
         self.assertEqual(self.finder.still_scans,0)
+
+
+class ClaimMultiplier(unittest.TestCase):
+    def read(self,first,second,selected=1):
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        reader=Mock()
+        reader.words.return_value=[(first,536,319),(second,546,409)]
+        def radio(g,key,box,q):
+            if key=='radio' and (box[1]<350)==(selected==1):return (876,box[1]+18)
+        with patch.object(dv,'scene',return_value='claim'),patch.object(dv,'energy',return_value=240), \
+             patch.object(dv,'has',return_value=True),patch.object(dv,'locate',side_effect=radio):
+            return dv.bill(reader,img)
+
+    def test_live_1440p_bill_recognizes_both_checked_rows(self):
+        for selected in (1,2):
+            for prefix in ('×','X','x','：x',''):
+                with self.subTest(selected=selected,prefix=prefix):
+                    bill=self.read(f'消耗{prefix}30获取奖励','消耗×60获取2倍奖励',selected)
+                    self.assertEqual(bill,Bill(240,30,selected,2))
+
+    def test_multiplier_does_not_hide_conflicting_or_missing_fees(self):
+        for amount in ('xx30','X030','￥X30','-x30','支付x30','Z30','30x','x3','x60','x'):
+            with self.subTest(amount=amount):
+                self.assertIsNone(self.read(f'消耗{amount}获取奖励','消耗×60获取2倍奖励'))
+        for amount in ('x30','X90','X+60','USDx60','×'):
+            with self.subTest(amount=amount):
+                self.assertIsNone(self.read('消耗X30获取奖励',f'消耗{amount}获取2倍奖励'))
 
 
 class WeeklyClaim(unittest.TestCase):

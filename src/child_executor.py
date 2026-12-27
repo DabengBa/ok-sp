@@ -7,6 +7,7 @@ from PySide6.QtCore import QLockFile,QTimer
 from PySide6.QtNetwork import QLocalSocket
 
 import child_link as link
+import managed_session
 
 
 class Executor:
@@ -91,7 +92,10 @@ class Executor:
             self.stop()
             return
         if not self.task:return
-        if self.started and not (q.running or q.busy()):
+        # While the guest waits for a launcher to exit, continue sending the
+        # usual status heartbeat so the host does not time out mid-cleanup.
+        if (self.started and not (q.running or q.busy()) and
+                not (self.task=='command' and managed_session.closing(p,self.log))):
             text=q.command_result if self.task in ('queue','resume','command') else p.status.text()
             self.finish(('队列已完成' if text=='' else text) or q.state.text() or '任务已结束')
             return
@@ -109,6 +113,7 @@ class Executor:
         self.ending=True
         self.timer.stop()
         p=self.p
+        managed_session.cancel_exit(p)
         if getattr(p,'_child_game',None):
             import child_game
             job=p._child_game

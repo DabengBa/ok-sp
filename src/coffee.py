@@ -332,7 +332,7 @@ class Bridge:
         notified=False
         while True:
             attempt=InputAttempt()
-            if vine_press is not None:attempt.vine_press=verify_vine_press
+            if vine_press is not None:attempt.before_press=verify_vine_press
             if vine or entry or (coffee and not coffee_retry):opts['attempt']=attempt
             if switching:
                 if not notified:

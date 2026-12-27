@@ -73,6 +73,61 @@ class TestLink(unittest.TestCase):
         with self.assertRaises(ValueError):link.apply_request(p,dict(request,temporary={}))
         with self.assertRaises(ValueError):link.pipe_name('../wrong')
 
+    def test_only_the_matching_manager_command_can_forward_exit(self):
+        host,guest=Mock(),Mock()
+        host.suite.plans.temporary.return_value={'cafe_claim':False}
+        for n,task in ((1,'daily'),(3,'hotel')):
+            host.manager_close_task=task
+            with patch.object(sys,'argv',['app.py','-t',str(n),'-e']):
+                payload=link.snapshot(host,'command')
+            self.assertNotIn('manager_close_task',link.snapshot(host,task))
+            self.assertEqual(payload['manager_close_task'],task)
+            self.assertTrue(link.write(self.client,start=payload))
+            self.assertTrue(wait_for(lambda:self.host.bytesAvailable(),1000))
+            received=next(iter(link.packets(self.host)))['start']
+            link.apply_request(guest,received)()
+            self.assertEqual(guest.manager_close_task,task)
+            self.assertEqual(guest.suite.command.call_args.args[0].task,task)
+            for args in (['-t',str(n)],['-t','5','-e'],['-t','4','-e'],['-t','1','--close-game','-e']):
+                with self.assertRaises(ValueError):
+                    link.apply_request(guest,dict(payload,args=args))
+            with self.assertRaises(ValueError):
+                link.apply_request(guest,dict(payload,manager_close_task='hotel' if n==1 else 'daily'))
+            del payload['manager_close_task']
+            link.apply_request(guest,payload)
+            self.assertEqual(guest.manager_close_task,'')
+
+    def test_guest_waits_for_exit_with_heartbeat_and_cancels_on_disconnect(self):
+        panel=Mock()
+        panel.suite.running=False
+        panel.suite.busy.return_value=False
+        panel.suite.command_result=''
+        panel.child_mode=False
+        panel.status.text.return_value='已退房并返回大世界'
+        panel.queue_pill.isHidden.return_value=True
+        panel.entering=panel.running=panel.brewing=False
+        panel._child_game=None
+        guest=Executor.__new__(Executor)
+        guest.p=panel
+        guest.ending=False
+        guest.started=True
+        guest.task='command'
+        guest.socket=self.client
+        guest.valid=Mock(return_value=True)
+        guest.timer=Mock()
+        guest.capture_sample=Mock(return_value={})
+        guest.last=None
+        with patch('managed_session.closing',return_value=True),patch('child_link.write') as send:
+            guest.tick()
+            self.assertFalse(guest.ending)
+            self.assertEqual(send.call_args.kwargs['status'],panel.status.text())
+            guest.valid.return_value=False
+            send.return_value=False
+            with patch('PySide6.QtCore.QCoreApplication.quit'):
+                guest.tick()
+            self.assertTrue(guest.ending)
+            panel._manager_exit.stop.set.assert_called_once()
+
     def test_stop_while_login_and_late_callback(self):
         p=QObject()
         p.pages={}

@@ -635,19 +635,50 @@ class TestEntry(unittest.TestCase):
                  patch('entry.is_game',return_value=True),patch('entry.locate',return_value=10), \
                  patch('entry.game_identity',return_value=(10,11,999.) if case=='reused' else client), \
                  patch('entry.pressed',return_value=case=='busy'),patch('entry.down',return_value=case=='f8'), \
-                 patch('entry.read_only',return_value=case=='denied'):
+                 patch('entry.read_only',return_value=case=='denied'), \
+                 patch('entry.win32process.GetWindowThreadProcessId',return_value=(90,11)), \
+                 patch('entry._attack_app_state',return_value=True) as active:
                 win.GetClientRect.return_value=(0,0,1920,900 if case=='resized' else 1080)
                 win.IsIconic.return_value=False
                 win.IsWindowEnabled.return_value=True
                 win.GetForegroundWindow.return_value=10 if case=='front' else 99
-                self.assertEqual(entry.wake_background_title(client,layout,Mock(is_set=lambda:False)),case=='sent')
+                stop=Mock(is_set=lambda:False,wait=lambda _:False)
+                self.assertEqual(entry.wake_background_title(client,layout,stop),case=='sent')
                 if case=='sent':
+                    self.assertEqual([c.args for c in active.call_args_list],[(10,(90,11),True),(10,(90,11),False)])
                     self.assertEqual(win.PostMessage.call_count,1)
                     self.assertEqual(win.PostMessage.call_args.args[:3],(10,entry.wc.WM_MOUSEMOVE,0))
-                else:win.PostMessage.assert_not_called()
+                else:
+                    win.PostMessage.assert_not_called()
+                    active.assert_not_called()
                 win.SetForegroundWindow.assert_not_called()
                 api.SetCursorPos.assert_not_called()
                 api.mouse_event.assert_not_called()
+
+    def test_background_title_drops_wake_on_focus_change_stop_or_wrong_pid(self):
+        layout=entry.Viewport(1080,1920)
+        for case in ('focus','stop','pid','unavailable'):
+            with (self.subTest(case=case),patch('entry.w') as win,patch('entry.win32api') as api,
+                  patch('entry.is_game',return_value=True),patch('entry.locate',return_value=10),
+                  patch('entry.game_identity',return_value=(10,11,123.)),
+                  patch('entry.pressed',return_value=False),patch('entry.down',return_value=False),
+                  patch('entry.read_only',return_value=False),
+                  patch('entry.win32process.GetWindowThreadProcessId',return_value=(90,22 if case=='pid' else 11)),
+                  patch('entry._attack_app_state',return_value=case!='unavailable') as active):
+                win.GetClientRect.return_value=(0,0,1920,1080)
+                win.IsIconic.return_value=False
+                win.IsWindowEnabled.return_value=True
+                win.GetForegroundWindow.return_value=99
+                def delay(seconds):
+                    if case=='focus':win.GetForegroundWindow.return_value=10
+                    return case=='stop'
+                stop=Mock(is_set=lambda:False,wait=delay)
+                self.assertFalse(entry.wake_background_title((10,11,123.),layout,stop))
+                self.assertEqual([c.args[-1] for c in active.call_args_list],
+                                 [] if case=='pid' else [True] if case=='unavailable' else [True,False])
+                win.PostMessage.assert_not_called()
+                win.SetForegroundWindow.assert_not_called()
+                api.SetCursorPos.assert_not_called()
 
     def test_visible_foreground_title_posts_only_move_to_same_verified_client(self):
         client=(10,11,123.)

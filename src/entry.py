@@ -675,7 +675,7 @@ def wake_login_cursor(identity,stop,*,mouse_guard=False):
 
 
 def wake_background_title(client,layout,stop,*,foreground=False):
-    """Post one client-local move. Never activate, click or move the desktop cursor."""
+    """Post one client-local move. Never change focus, click or move the cursor."""
     h=client[0]
     def ready():
         return (not stop.is_set() and not pressed() and not down(0x77)
@@ -688,8 +688,22 @@ def wake_background_title(client,layout,stop,*,foreground=False):
         if not ready():return False
         x,y=client_point(layout,(1286,1018))
         if not (0<=x<layout.width and 0<=y<layout.height) or not ready():return False
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
-        return True
+        if foreground:
+            w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
+            return True
+        # A cold start can leave the title animation running but the input
+        # prompt asleep. Use the same bounded app-state hint as retry_title,
+        # without any mouse button or physical cursor movement. An actual
+        # entry still requires two fresh frames containing the full caption.
+        target=win32process.GetWindowThreadProcessId(h)
+        if target[1]!=client[1] or not ready() or not _attack_app_state(h,target,True):return False
+        try:
+            if stop.wait(.12) or not ready():return False
+            w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
+            stop.wait(.18)
+            return True
+        finally:
+            _attack_app_state(h,target,False)
     except (OSError,w.error):return False
 
 

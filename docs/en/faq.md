@@ -29,6 +29,7 @@ The **Child Sessions** page also lets you create profiles and bind them to diffe
 Extract the entire portable ZIP. In [OK-Manager](https://github.com/ok-oldking/ok-manager/releases/latest), select **白银之城 ok-sp（Els00Qan）** and link the folder containing `ok-sp.exe`. Save your settings in that copy of OK-SP and exit before launching the task in Manager.
 
 - A standalone daily task skips Training by default. Enable both **Spend Energy by Budget** and **Use assistant energy settings in Manager** to use the saved cap when no budget is supplied. An explicit `--budget 0` always skips Training.
+- When OK-Manager runs Daily or Hilbert Hotel on its own, OK-SP closes the game and its official launcher after a successful run. Press F8 during the three-second countdown to cancel shutdown. Paused runs and unresolved charges leave the game open. This setting does not affect Coffee, Vine, saved queues or tasks started manually.
 - In that folder, run `.\ok-sp.exe -t 1 --check-config` in PowerShell to check the budget source without starting a task or changing the queue. Replace `1` with `3` for Hilbert Hotel or `5` for the saved queue.
 - Crimson Vine can spend Secret Clues even with a zero reward budget. Add `--no-shop` to a Crimson Vine or queue command to skip purchases and refreshes. This restriction survives restarts and manual recovery. Older queues without a saved shop setting also skip purchases and refreshes on resume. New runs and account rotations are unaffected.
 - Manager may report `-1` after a cancellation or launch failure. Check the logs before retrying. Automatic recovery requires the same single task recorded by v0.2.28 or later, a zero budget on both attempts and a complete ledger with no authorized spending, deductions or pending charges. Keep the queue record for review.
@@ -50,6 +51,12 @@ Progress saved in v0.2.27 needs a one-time manual review. A zero budget in the l
 Open **Scheduled Tasks → Resources & Ledger**. Compare the in-game balance, inventory and rewards before choosing **Confirm Deducted** or **Confirm Not Deducted**. Both only update the local ledger. Return to the overworld and use **Run & Recovery** to resume without spending or skip the reviewed task.
 
 If Crimson Vine defeat rewards were kept, automatic recovery stops even with a zero budget. Resolve the result in the game, then select **Skip Current After Review** under **Run & Recovery**. If other tasks remain, select **Resume Queue**.
+
+## Why did Daily Tasks skip my property income?
+
+Enable **Quick Dispatch** under **Daily Tasks**. It defaults to off. **Claim Daily Rewards** alone does not open City Property. Income becomes available when the top-left timer expires. Assistance rewards on the right and milestones below the timer are separate.
+
+If the badge still says **Available** after the run, include a screenshot of City Property, the log lines around **Quick Dispatch**, your OK-SP version and game resolution in your report. Hide your UID first.
 
 ## Why did the hotel stop repeating runs?
 

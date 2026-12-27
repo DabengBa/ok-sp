@@ -1,6 +1,6 @@
 """Cooldowns, foreground gestures and window-specific background input."""
 import ctypes as c
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Callable
 from mouse_guard import gesture as mouse_gesture
@@ -338,6 +338,20 @@ def _attack_app_state(h,owner,active):
     w.PostMessage(h,wc.WM_ACTIVATEAPP,int(active),tid)
     return True
 
+
+@contextmanager
+def background_dropdown(h,valid):
+    """Keep one UMG menu open across two separately guarded gestures."""
+    if not valid() or not is_game(h) or w.GetForegroundWindow()==h:
+        raise RuntimeError('战斗设置 · 后台窗口状态变化，已取消展开')
+    owner=win32process.GetWindowThreadProcessId(h)
+    if not valid() or not _attack_app_state(h,owner,True):
+        raise RuntimeError('战斗设置 · 无法确认后台窗口')
+    try:
+        yield owner
+    finally:
+        _attack_app_state(h,owner,False)
+
 class BasicAttack:
     """One held attack, released on HUD loss, intervention or focus change."""
     def __init__(self):
@@ -616,15 +630,15 @@ class InputAttempt:
     # A conservative timing sample, recorded only for a complete, single-axis
     # key pulse. Loading time and the subsequent WGC wait are not movement.
     move_ms:float=0.
-    vine_press:Callable[[],bool]|None=None
+    before_press:Callable[[],bool]|None=None
 
 
-def _vine_before_press(attempt,h,ready,protection=None,active=None,*,foreground=False):
-    """Check the hovered hand without holding the physical mouse hook."""
-    if not isinstance(attempt,InputAttempt) or attempt.vine_press is None:return True
+def _check_before_press(attempt,h,ready,protection=None,active=None,*,foreground=False):
+    """Recheck the hovered control without holding the physical mouse hook."""
+    if not isinstance(attempt,InputAttempt) or attempt.before_press is None:return True
     guarded=active is not None and active()
     if protection is not None:protection.close()
-    if not attempt.vine_press() or not ready():return False
+    if not attempt.before_press() or not ready():return False
     if guarded:
         resumed=protection.enter_context(mouse_gesture(h,True,foreground=foreground))
         if not resumed() or not ready():return False
@@ -894,7 +908,7 @@ def perform(h, move, seen, cfg, allowed, shape):
                 time.sleep(.020 if hotel_click else .034)
             if not safe() or w.GetCursorPos()!=pos or w.WindowFromPoint(pos)!=h or down(1) or down(2):
                 return False
-            if move=='click' and not _vine_before_press(
+            if move=='click' and not _check_before_press(
                     attempt,h,lambda:safe() and w.GetCursorPos()==pos and w.WindowFromPoint(pos)==h
                     and not down(1) and not down(2),protection,active,foreground=True):
                 return False
@@ -927,7 +941,7 @@ def perform(h, move, seen, cfg, allowed, shape):
     return True
 
 
-def protected_click(h,x,y,pos,safe,target_exists,idle,attempt,*,foreground=False):
+def protected_click(h,x,y,pos,safe,target_exists,idle,attempt,*,foreground=False,stay=False):
     """None means protection was unavailable before any cursor change."""
     goal=w.ClientToScreen(h,(x,y))
     with ExitStack() as protection:
@@ -942,15 +956,17 @@ def protected_click(h,x,y,pos,safe,target_exists,idle,attempt,*,foreground=False
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
             time.sleep(.035)
             if not (active() and safe() and idle() and w.GetCursorPos()==goal):return False
-            if not _vine_before_press(attempt,h,lambda:safe() and idle() and w.GetCursorPos()==goal,
+            if not _check_before_press(attempt,h,lambda:safe() and idle() and w.GetCursorPos()==goal,
                                       protection,active,foreground=foreground):return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
                 if attempt is not None:attempt.pressed=True
-                time.sleep(.040)
+                time.sleep(STAY_PRESS if stay else .040)
             finally:
                 if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
-            time.sleep(.035)
+            # Background menu presses need time at the target *after* UP.
+            # 35 + 96 + 50 ms leaves headroom under the 200 ms mouse guard.
+            time.sleep(.050 if stay else .035)
             return safe()
         finally:
             if (w.GetForegroundWindow()==h)==foreground and w.GetCursorPos()==goal and idle():
@@ -1002,9 +1018,10 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             if refresh and not refresh():return False
             if not safe():return False
             if not idle():continue
-            sent=protected_click(h,x,y,pos,safe,target_exists,idle,attempt,foreground=foreground)
+            stay=bool(stay_wait and not foreground)
+            sent=protected_click(h,x,y,pos,safe,target_exists,idle,attempt,foreground=foreground,stay=stay)
             if sent is not None:
-                if sent and stay_wait:time.sleep(stay_wait)
+                if sent and stay_wait:time.sleep(max(0.,stay_wait-(.050 if stay else 0.)))
                 return sent
             mouse_guard=False
         if waiting:
@@ -1044,7 +1061,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
                 waiting=True
                 continue
             if not safe():return False
-            if not _vine_before_press(attempt,h,lambda:safe() and idle_at(goal)):return False
+            if not _check_before_press(attempt,h,lambda:safe() and idle_at(goal)):return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
                 if attempt is not None:attempt.pressed=True
@@ -1184,7 +1201,10 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                        not seen.label.startswith('希尔伯特旅馆 · 住宿激励 · 领取'))))):
                 # The same client that filters mouse attacks also drops the
                 # daily and hotel menu presses while its app state is inactive.
-                if not _attack_app_state(h,owner,True):return False
+                paired=daily and cfg.get('dropdown_owner') is not None
+                if paired:
+                    if cfg['dropdown_owner']!=owner:return False
+                elif not _attack_app_state(h,owner,True):return False
                 try:
                     time.sleep(.18)
                     if not safe():return False
@@ -1192,7 +1212,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                                           True,attempt,coffee_retry=bool(cfg.get('coffee_entry') or cfg.get('vine_button')),
                                           stay_wait=stay_delay(cfg),mouse_guard=cfg.get('mouse_guard',False))
                 finally:
-                    _attack_app_state(h,owner,False)
+                    if not paired:_attack_app_state(h,owner,False)
             if (daily and cfg.get('hotel_button') or cfg.get('vine_button')) and not cfg.get('cursor_sync',True):
                 if not cfg.get('refresh') or not cfg['refresh']() or not safe():return False
             if daily and cfg.get('weekly_nav') and cfg.get('weekly_confirm'):
@@ -1250,7 +1270,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 else:
                     time.sleep(.065 if cfg.get('card_retry') else .035)
                 if not safe():return False
-                if not _vine_before_press(attempt,h,safe,protection,active):return False
+                if not _check_before_press(attempt,h,safe,protection,active):return False
         side_release=None
         started=time.perf_counter_ns() if hotel and move in ('left','right','back','walk') else None
         w.PostMessage(h,*press)

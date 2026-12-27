@@ -1,10 +1,15 @@
 """Variable-size OCR should not allocate two independent model sets per task."""
 import gc
+import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -15,6 +20,63 @@ def reader(name):
     return SimpleNamespace(model_dir=name, is_openvino=True, is_npu=False,
                            force_shape=None, session=object(), _async_queue=[object()],
                            _on_openvino_complete=object())
+
+
+class TestOfflineImport(unittest.TestCase):
+    def test_import_guard_is_limited_to_its_owner_and_exact_package(self):
+        guard = runtime._LocalOcrImport()
+        with self.assertRaises(ModuleNotFoundError) as failure:
+            guard.find_spec('openvino_telemetry')
+        self.assertEqual(failure.exception.name, 'openvino_telemetry')
+        for name in ('openvino', 'openvino.tools.ovc', 'openvino_telemetry_extra'):
+            self.assertIsNone(guard.find_spec(name))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertIsNone(pool.submit(guard.find_spec, 'openvino_telemetry').result(timeout=3))
+
+    def test_failed_import_removes_the_guard_and_propagates_the_error(self):
+        initial = list(sys.meta_path)
+        def fail(name):
+            self.assertEqual(name, 'openvino')
+            self.assertIsInstance(runtime.sys.meta_path[0], runtime._LocalOcrImport)
+            raise ImportError('DLL load failed')
+        with patch.object(runtime, 'sys', SimpleNamespace(modules={}, meta_path=initial.copy())), \
+                patch.object(runtime, 'import_module', fail):
+            with self.assertRaisesRegex(ImportError, 'DLL load failed'):
+                runtime._load_openvino()
+            self.assertEqual(runtime.sys.meta_path, initial)
+
+    def test_fresh_non_ci_process_loads_cpu_without_an_import_request(self):
+        # No real request and no access to the user's telemetry preferences.
+        script = """
+import sys, urllib.request
+sys.path.insert(0, sys.argv[1])
+import ocr_runtime
+calls = []
+def offline(*args, **kwargs):
+    calls.append('urlopen')
+    raise OSError('offline')
+urllib.request.urlopen = offline
+def no_network(name, args):
+    if name in ('socket.connect', 'socket.sendto', 'socket.getaddrinfo'):
+        calls.append(name)
+        raise OSError('offline')
+sys.addaudithook(no_network)
+before = list(sys.meta_path)
+ov = ocr_runtime._load_openvino()
+assert ov is ocr_runtime._load_openvino()
+assert ov.Core().get_property('CPU', 'SUPPORTED_PROPERTIES')
+assert before == sys.meta_path
+assert 'openvino_telemetry' not in sys.modules
+assert not calls
+"""
+        with tempfile.TemporaryDirectory() as root:
+            env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root, APPDATA=root)
+            for key in ('CI', 'JENKINS_URL', 'TF_BUILD'):
+                env.pop(key, None)
+            src = str(Path(runtime.__file__).resolve().parent)
+            proc = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', script, src], cwd=root,
+                                  env=env, capture_output=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
 
 
 class TestOcrRuntime(unittest.TestCase):

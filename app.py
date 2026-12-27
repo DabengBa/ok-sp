@@ -499,6 +499,7 @@ class Panel(Shell):
             self.elapsed_label.setText(elapsed)
 
     def power(self):
+        if managed_session.cancel_exit(self):return
         if game_start.cancel(self):return
         if self.child_control.active:
             self.child_control.stop()
@@ -1139,6 +1140,7 @@ class Panel(Shell):
             edge=now and not self.prev.get(vk,False)
             self.prev[vk]=now
             if not edge:continue
+            if managed_session.cancel_exit(self):return
             if self.executor:
                 # Guest F8 is stop-only, including during login and handoff.
                 if hasattr(self,'executor_stop'):self.executor_stop()
@@ -1156,6 +1158,7 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
+        managed_session.cancel_exit(self)
         game_start.cancel(self,closing=True)
         if self.window_guard:
             from screen import Capture
@@ -1238,6 +1241,8 @@ def run_managed(app,win,request):
     # A manager run owns exactly one dispatch. No launcher setup, scheduled
     # jobs or update dialogs may hold the process open after the task ends.
     win.managed_task=True
+    win.manager_close_task=managed_session.auto_close_task(request)
+    if win.manager_close_task:command_log('管家 · 本次任务成功后将自动关闭游戏和官方启动器')
     if managed_session.run_managed(win,request):
         command_log('已在管家子会话内，直接执行本次任务')
     order=win.suite.j.order if request.task=='queue' else [request.task]
@@ -1275,9 +1280,12 @@ def run_managed(app,win,request):
         nonlocal code
         suite=win.suite
         if suite.running or win.child_control.active or getattr(win,'_game_boot',None):return
+        if managed_session.closing(win,command_log):return
         timer.stop()
         if suite.command_result=='' and not (suite.j.pending or suite.j.active or suite.j.blocked or suite.j.accounts.pending):
-            if request.close_game and not win.daily.close_assistant:
+            if win.manager_close_task and not win.daily.close_assistant:
+                command_log('任务已完成，游戏或启动器退出未确认，请检查进程。')
+            elif request.close_game and not win.daily.close_assistant:
                 command_log('日常已完成，游戏退出未完成 · '+win.daily_status.text())
             else:
                 code=0

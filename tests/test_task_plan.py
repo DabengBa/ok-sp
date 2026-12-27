@@ -605,6 +605,36 @@ class Dispatch(unittest.TestCase):
         p.halt('旅馆已暂停 · 战斗设置未核对')
         self.assertIn('未核对',q.command_result)
         self.assertEqual(q.j.pending,['hotel'])
+        p.manager_close_task='hotel'
+        with patch('game_exit.ManagedExit') as close:
+            self.assertFalse(app.managed_session.closing(p,self.fail))
+            close.assert_not_called()
+
+    def test_manager_hotel_exit_waits_for_committed_checkout(self):
+        q,p=self.q,self.p
+        for k in ('hotel_start','hotel_route','auto_combat','hotel_return'):
+            p.buttons[k].setChecked(True)
+        p.worker.cancel_setup()
+        p.managed_task=True
+        p.manager_close_task='hotel'
+        self.locate.return_value=125
+        log=[]
+        with patch('game_exit.ManagedExit') as close:
+            close.return_value.is_alive.return_value=False
+            close.return_value.result=''
+            q.command(command(['-t','3','-e','--headless']))
+            self.assertTrue(p.hotel_active)
+            self.assertFalse(app.managed_session.closing(p,log.append))
+            close.assert_not_called()
+            p.halt('希尔伯特旅馆 · 已退房并返回大世界')
+            self.assertEqual(q.command_result,'')
+            self.assertFalse(q.j.pending or q.j.active or q.j.accounts.pending)
+            self.assertTrue(app.managed_session.closing(p,log.append))
+            close.assert_called_once_with((125,77,100),None)
+            close.return_value.start.assert_called_once()
+            self.assertFalse(app.managed_session.closing(p,log.append))
+            self.assertTrue(p.daily.close_assistant)
+            self.assertIn('希尔伯特旅馆',log[0])
 
     def test_manager_preflight_checks_entire_queue_before_dispatch(self):
         q,p=self.q,self.p
