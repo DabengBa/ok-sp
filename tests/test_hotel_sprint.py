@@ -399,6 +399,134 @@ class SprintReplay(unittest.TestCase):
         self.assertTrue(new.sprint.halted)
         self.assertIn('重建',new.observe(self.img,None,self,self.cfg,self.t+1).label)
 
+    def owned_room(self):
+        self.h=Hotel()
+        self.h.route.background=True
+        self.h.route.client_size=(2560,1440)
+        self.s=self.h.sprint
+        self.stage.return_value=''
+        self.begin()
+        self.stage.return_value='start'
+        self.rows=[('1/12',55,112)]
+        self.frame(dt=.92)
+        self.frame()
+        begin=self.frame()
+        self.assertEqual(begin.action,'F')
+        self.h.record(begin,self.t)
+        self.timer.return_value='normal'
+        self.frame(battle=BATTLE,dt=.65)
+        self.frame(battle=BATTLE)
+        self.timer.return_value=''
+        self.stage.return_value=''
+        self.assertTrue(self.s.fought and self.s.registration)
+
+    def assert_stay_revoked(self):
+        self.assertTrue(self.s.halted)
+        self.assertFalse(self.s.owned or self.s.registration or self.s.pending or self.s.retry_kind)
+        self.assertFalse(self.s.owns_exit())
+        self.h.resume_stage('sprint_timeout',self.t+.1)
+        self.assertTrue(self.s.halted)
+        for rows,stage in (([('1/12',55,112)],'doors'),(menu('1/12'),''),(PREVIEW,'')):
+            self.stage.return_value=stage
+            for _ in range(3):self.assertFalse(self.frame(rows).action)
+        self.assertFalse(self.s.done or self.s.meter.receipt)
+
+    def test_rebuild_cannot_revive_a_retryable_stay_even_in_the_same_room(self):
+        for reason in ('sprint_timeout','menu'):
+            with self.subTest(reason=reason):
+                self.owned_room()
+                if reason=='sprint_timeout':stopped=self.frame(dt=1202.)
+                else:stopped=self.s.stop('菜单暂停',retry_kind='menu')
+                self.assertEqual(self.h.retry_reason(stopped,self.t),reason)
+                self.h=Hotel(self.h.chest,self.h.checkout)
+                self.s=self.h.sprint
+                self.assertIn('重建',self.frame().label)
+                self.assertFalse(self.h.retry_reason(stopped,self.t))
+                self.assert_stay_revoked()
+
+    def test_contradictory_stay_screen_prevents_checkout_of_an_identical_room(self):
+        saved_level=TITLE+[(TIER,216,44),(TIER,1023,75),('难度IV',990,100),
+                           ('续订客房',1122,654),('终止并结算',835,651)]
+        for rows in (saved_level,hall('100/3000')):
+            for interrupted in (False,True):
+                with self.subTest(rows=rows,interrupted=interrupted):
+                    self.owned_room()
+                    if interrupted:self.h.interrupt()
+                    self.assertFalse(self.frame(rows,1.2).action)
+                    self.assert_stay_revoked()
+
+    def test_late_conflict_revokes_pause_and_quit_before_dispatch(self):
+        for phase in ('room','paused','preview'):
+            with self.subTest(phase=phase):
+                self.owned_room()
+                self.stage.return_value='doors'
+                self.frame(dt=1.2)
+                seen=self.frame()
+                self.assertEqual(seen.action,'menu')
+                if phase!='room':
+                    self.h.record(seen,self.t+.01)
+                    self.stage.return_value=''
+                    self.frame(menu('1/12'),.9)
+                    seen=self.frame()
+                    self.assertEqual(self.s.pending[0],'quit')
+                if phase=='preview':
+                    self.h.record(seen,self.t+.01)
+                    self.frame(PREVIEW,.9)
+                    seen=self.frame()
+                    self.assertEqual(self.s.pending[0],'confirm')
+                self.rows=self.rows+[('续订客房',1122,654)]
+                self.assertFalse(self.s.still_valid(self,self.img,seen,self.t+.01))
+                self.assert_stay_revoked()
+
+    def test_saved_screen_during_transition_or_timeout_is_not_ignored(self):
+        for when in ('loading','room_timeout','paused','preview'):
+            with self.subTest(when=when):
+                self.owned_room()
+                if when=='loading':self.s.until=self.t+.6
+                if when=='room_timeout':self.s.deadline=self.t+.05
+                if when in ('paused','preview'):
+                    self.stage.return_value='doors'
+                    self.frame(dt=1.2)
+                    self.h.record(self.frame(),self.t+.01)
+                    self.stage.return_value=''
+                    if when=='preview':self.act(menu('1/12'),'click','quit')
+                self.assertFalse(self.frame([('续订客房',1122,654)],.1).action)
+                self.assert_stay_revoked()
+
+    def test_capture_gap_alone_keeps_ownership_but_not_the_old_pause(self):
+        self.owned_room()
+        self.stage.return_value='doors'
+        self.frame(dt=1.2)
+        seen=self.frame()
+        self.assertEqual(seen.action,'menu')
+        original=self.s.registration
+        self.h.interrupt()
+        self.assertFalse(self.s.still_valid(self,self.img,seen,self.t+.01))
+        self.assertFalse(self.frame(dt=1.4).action)
+        fresh=self.frame()
+        self.assertEqual(fresh.action,'menu')
+        self.assertTrue(self.s.still_valid(self,self.img,fresh,self.t+.01))
+        self.assertEqual(self.s.registration,original)
+
+    def test_own_save_and_renew_may_pass_through_the_verified_hall(self):
+        self.owned_room()
+        r=self.h.recovery
+        r.floor,r.total_rooms,r.context=1,12,CONTEXT
+        r.used.add(1)
+        r.last=('save',(130,597))
+        r.record(self.t)
+        self.h.interrupt()
+        self.assertFalse(self.frame(hall('100/3000'),1.4).action)
+        seen=self.frame()
+        self.assertEqual((seen.action,r.last[0]),('click','tier'))
+        self.h.record(seen,self.t+.01)
+        level=TITLE+[(TIER,216,44),(TIER,1023,75),('难度IV',990,100),('续订客房',1122,654)]
+        self.assertFalse(self.frame(level,1.4).action)
+        seen=self.frame()
+        self.assertEqual((seen.action,r.last[0]),('click','renew'))
+        self.assertTrue(self.s.owned)
+        self.assertFalse(self.s.halted)
+
     def test_week_reset_and_interrupted_pause(self):
         self.begin()
         self.s.assigned=(1,8)

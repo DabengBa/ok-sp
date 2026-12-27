@@ -213,10 +213,16 @@ class TaskLedger:
                 raise RuntimeError('无效的进度记录')
             if vine_loss and (self.key!='vine' or not ROUND.fullmatch(step)):
                 raise RuntimeError('无效的进度记录')
-            if step in self.row['steps']:return
+            steps=self.row['steps']
+            if step in steps:
+                if not vine_loss or VINE_LOSS_STEP in steps:return
+                # An interrupted game can already have its round counted.
+                # Keep that round beside the new hold, even at the history cap.
+                steps.remove(step)
             # Persist the held result in the same write as the round count.
             # A crash between two writes would turn a loss into "limit reached".
-            additions=[step,VINE_LOSS_STEP] if vine_loss else [step]
+            additions=[step]
+            if vine_loss and VINE_LOSS_STEP not in steps:additions.append(VINE_LOSS_STEP)
             if len(self.row['steps'])+len(additions)>300:
                 if self.key not in ('coffee','vine') or not ROUND.fullmatch(step):
                     raise RuntimeError('无效的进度记录')

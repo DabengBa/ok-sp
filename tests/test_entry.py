@@ -350,7 +350,7 @@ class TestEntry(unittest.TestCase):
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
                launch=True,starting=0,sole=None,monthly=True,uid='',valid_path=True,profile=entry.DEFAULT_SERVER,channel=None,
-               f8_after=None,progress=None,retry_game=None,retry_uid='',title_probe=None):
+               f8_after=None,progress=None,retry_game=None,retry_uid='',retry_probe=None):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
         task.run_identity=retry_game
@@ -372,8 +372,8 @@ class TestEntry(unittest.TestCase):
             events.append((who[0],p))
             return True
         def retry(who,cue,layout,stop,refresh,*,cursor_sync,mouse_guard=False):
-            if title_probe and cue.kind=='enter':
-                if not title_probe(refresh):return 'changed'
+            if retry_probe:
+                if not retry_probe(refresh):return 'changed'
             elif not refresh():return 'changed'
             dispatch(who,cue.point)
             return 'sent'
@@ -956,9 +956,31 @@ class TestEntry(unittest.TestCase):
                     else:stack.enter_context(patch('entry.down',return_value=True))
                     return refresh()
             with self.subTest(fault=fault):
-                result,events,_=self.replay(frames,background=True,title_probe=probe)
+                result,events,_=self.replay(frames,background=True,retry_probe=probe)
                 self.assertEqual(result,entry.READY)
                 self.assertEqual(events,[(10,(642,575))])
+
+    def test_retry_counts_capture_time_for_update_and_both_monthly_buttons(self):
+        for cue in (classify(UPDATE),Cue('monthly',(640,565),'28'),Cue('monthly_close',(640,566),'28')):
+            after=11 if cue.kind=='confirm' else 10
+            frames=[(10,cue)]*14+[(after,Cue('world'))]*14
+            for delay,expected in ((.2,2),(1.4,1)):
+                with self.subTest(button=cue.kind,delay=delay):
+                    seen=[]
+                    def probe(refresh):
+                        timer=[entry.time.monotonic()]
+                        camera=entry.Capture.return_value
+                        frame=camera.grab.return_value
+                        def grab(_):
+                            seen.append(cue.kind)
+                            timer[0]+=delay
+                            return frame
+                        with (patch.object(camera,'grab',side_effect=grab),
+                              patch.object(entry.time,'monotonic',side_effect=lambda:timer[0])):
+                            return refresh()
+                    _,events,_=self.replay(frames,background=True,retry_probe=probe)
+                    self.assertEqual(seen,[cue.kind])
+                    self.assertEqual(events,[(10,cue.point)]*expected)
 
     def test_background_login_messages(self):
         with (patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),
@@ -1147,6 +1169,10 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(click.call_args.args[0],(2,10))
             self.assertTrue(click.call_args.args[-1])
             win.SetForegroundWindow.assert_not_called()
+            click.reset_mock()
+            with patch('entry.time.monotonic',side_effect=[10.,12.]):
+                self.assertFalse(call())
+            click.assert_not_called()
 
     def test_no_click_on_lost_focus(self):
         with patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),patch('entry.read_only',return_value=False), \

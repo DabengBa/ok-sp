@@ -187,9 +187,11 @@ class Sprint:
         self.crossed_elite=False
         self.registered_at=0.
         self.registration=self.paused_room=None
+        self.recheck_room=False
         self.meter=StayMeter()
 
     def interrupt(self):
+        self.recheck_room=self.phase=='room'
         self.pending=self.probe=None
         self.meter.candidate=None
         self.stable.reset()
@@ -217,6 +219,18 @@ class Sprint:
         self.last_message=reason
         trace_ui('hotel',self.phase,'stopped')
         return Seen(PREFIX+reason)
+
+    def revoke(self,reason):
+        # A later room can have exactly the same tier, rank and floor. Once
+        # continuity is lost, none of the old fight may authorize its exit.
+        self.owned=self.post=self.need_reset=False
+        self.registration=self.paused_room=self.assigned=self.room=None
+        self.fought=self.crossed_elite=False
+        return self.stop(reason)
+
+    def conflicting_stay(self,v,img,*,allow_hall=False):
+        if self.owned and (saved(v,img) or not allow_hall and hall_score(v,img)):
+            return self.revoke('当前页面与本轮入住进度不符，速刷已停止，请核对客房存档')
 
     def status(self,text):
         return Seen(PREFIX+text)
@@ -264,6 +278,7 @@ class Sprint:
     def _same_target(self,v,img):
         key,point,token,_=self.pending
         if key in ('pause','quit','confirm','exit'):
+            if self.conflicting_stay(v,img):return False
             valid=self.owns_exit()
             if valid and key=='pause':
                 valid=self.phase=='room' and self.room==token and ready_to_leave(v,img,self.room)
@@ -383,7 +398,7 @@ class Sprint:
         if not self.owns_exit():return self.stop('无法核对本轮新开客房，未退出')
         return self.plan('pause',(0,0),now,fraction)
 
-    def poll(self,v,img,battle,cfg,now):
+    def poll(self,v,img,battle,cfg,now,*,recovery=''):
         self.pending=None
         if self.halted:return self.status(self.last_message)
         if self.phase=='idle':
@@ -401,6 +416,14 @@ class Sprint:
         if self.mode!=cfg.get('hotel_mode'):return self.stop('速刷模式发生变化，已停止操作')
         if self.week!=week_id():return self.stop('本周已刷新，已暂停核对功绩')
         if now>=self.start+MAX_SECONDS:return self.stop('速刷已达到 3 小时时限')
+        # A save may be visible only during a transition or on the frame
+        # that would trigger a soft retry. Do not carry it across either.
+        check_room=(self.phase=='room' and recovery not in ('save','tier','renew')
+                    and (self.recheck_room or recovery or now<self.until or now>=self.deadline))
+        if (check_room or self.phase in ('paused','preview','summary')) and not battle and v is not None and img is not None:
+            self.recheck_room=False
+            conflict=self.conflicting_stay(v,img,allow_hall=self.post)
+            if conflict:return conflict
         if now>=self.deadline:return self.stop('速刷 · 等待'+{
             'room':'房间目标','paused':'暂停菜单','preview':'结算确认','summary':'住宿中止结算',
             'score':'旅馆大厅及周功绩','entry':'登记入住','world':'返回大世界'
@@ -482,7 +505,7 @@ class Sprint:
     def score_page(self,v,img,cfg,now):
         if (self.post or self.owned) and not self.owns_exit():
             return self.stop('无法核对本轮登记和已退出的房间，未记录功绩或重开')
-        if saved(v,img):return self.stop('检测到已有存档，未续订或终止')
+        if saved(v,img):return self.revoke('检测到已有存档，未续订或终止')
         score=hall_score(v,img)
         if not score:
             self.stable.reset()

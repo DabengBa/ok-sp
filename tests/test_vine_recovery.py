@@ -542,7 +542,7 @@ class OriginalGameRecovery(TestCase):
         self.assertEqual(b.owned,{'同盟'})
         self.assertEqual(b.last_play,(self.nums,self.cards))
         self.assertFalse(b.clicks)
-        checkpoint.assert_called_once_with(b.ledger,1)
+        checkpoint.assert_called_once_with(b.ledger,1,vine_loss=True)
 
     def test_completed_standalone_task_cannot_reopen_on_previous_receipt_or_menu(self):
         for page in (screen('success','retry','leave'),screen('loss','received','retry','leave'),

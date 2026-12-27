@@ -180,6 +180,29 @@ class I18nCoreTest(unittest.TestCase):
         i18n.set_language('en_US')
         self.assertEqual(events, [])
 
+    def test_hotel_short_runs_keep_progress_and_safety_notices_when_switching(self):
+        from hotel_sprint import LABELS, PAUSE_SPRINT, PREFIX
+        score='速刷 · 1 局 · 周功绩 3000/3000 · 上局 +150 · 317 秒 · 功绩已满 · 已退房并返回大世界'
+        samples=[PAUSE_SPRINT,PREFIX+score,
+                 '后台运行 · WGC · '+PREFIX+score+' / 2560 × 1440',
+                 PREFIX+'检测到已有存档，未续订或终止',
+                 PREFIX+'当前页面与本轮入住进度不符，速刷已停止，请核对客房存档',
+                 PREFIX+'速刷 · 精力 207 → 202，余额下降，未重开，请核对精力',
+                 PREFIX+'速刷 · 结算后周功绩未增长（2300/3000），未重开',
+                 PREFIX+'速刷 · 等待暂停菜单超时，已停止操作',
+                 PREFIX+'速刷 · 等待画面更新']
+        samples+=[PREFIX+verb+label for label in LABELS.values()
+                  for verb in ('','速刷 · 核对','速刷 · 等待核对')]
+        i18n.set_language('en_US')
+        for msg in samples:
+            text=i18n.translate_event(msg)
+            self.assertNotRegex(text,CJK_RE,msg)
+            self.assertEqual(re.findall(r'\d+',msg),re.findall(r'\d+',text))
+        self.assertIn('3000/3000',i18n.translate_event(PREFIX+score))
+        self.assertIn('No changes were made',i18n.translate_event(PREFIX+'检测到已有存档，未续订或终止'))
+        i18n.set_language('zh_CN')
+        for msg in samples:self.assertEqual(i18n.translate_event(msg),msg)
+
     def test_translate_event_worker_messages(self):
         i18n.set_language('en_US')
         samples = [

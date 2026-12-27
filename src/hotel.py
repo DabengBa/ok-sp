@@ -712,8 +712,10 @@ class Hotel:
         self.entry=Entry()
         self.checkout=checkout or Checkout()
         self.sprint=self.checkout.sprint or Sprint()
-        if self.sprint.phase!='idle' and not self.sprint.halted:
-            self.sprint.stop('速刷期间窗口或任务已重建，请重新核对进度')
+        if self.sprint.phase!='idle':
+            # A timeout may already have halted the previous controller with
+            # a pending soft retry. A new controller cannot resume that stay.
+            self.sprint.revoke('速刷期间窗口或任务已重建，请重新核对进度')
         self.recovery=self.checkout.recovery
         self.start_at=-100.
         self.start_attempts=0
@@ -888,7 +890,7 @@ class Hotel:
                 c.steps=c.turns=c.backs=c.strafes=c.scan_steps=c.still_scans=0
                 c.scan_view=None
                 c.scanned=False
-        if reason in ('sprint_timeout','menu') and self.sprint.halted:
+        if reason in ('sprint_timeout','menu') and self.sprint.halted and self.sprint.retry_kind==reason:
             s=self.sprint
             s.halted=False
             s.retry_kind=''
@@ -1001,7 +1003,7 @@ class Hotel:
             self.checkout.sprint=self.sprint
             self.sprint.meter.observe(self.route.background,now)
             previous_claims=len(self.sprint.claimed)
-            decision=self.sprint.poll(v,img,battle,cfg,now)
+            decision=self.sprint.poll(v,img,battle,cfg,now,recovery=self.recovery.phase)
             if len(self.sprint.claimed)>previous_claims:self.menu_history.reset()
             if self.sprint.need_reset:self.prepare_stay()
             if decision is not None:
@@ -1068,6 +1070,11 @@ class Hotel:
         if not battle:
             self.last_warning=-100.
             stage=room_objective(g,v,img) if cfg.get('hotel_start') else room(g)
+            # Controlled save/renew is handled above. A missing HUD alone
+            # isn't a lost stay, but a verified hall or saved room is.
+            if not stage and self.sprint.phase=='room':
+                conflict=self.sprint.conflicting_stay(v,img)
+                if conflict:return conflict
             if not stage and now>=self.next_defeat_check and cfg.get('hotel_route'):
                 self.next_defeat_check=now+1.
                 if defeat_page(v,img):

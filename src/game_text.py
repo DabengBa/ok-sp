@@ -148,6 +148,36 @@ SPENDING = re.compile(
     r'confirmorder|checkout|billing|redeem|renew|exchange|use(?:item|stamina|energy|[0-9])|[¥￥$€£]',
     re.I)
 
+# These signals apply inside dialogs, not to unrelated launcher headlines.
+# A resource name or positive quantity alone is never a debit.
+DIALOG_SPENDING = re.compile(
+    r'交易(?:中(?!心)|[确確][认認]|完成|失[败敗])|(?:[确確][认認]|完成|提交|[进進]行)交易|'
+    r'金[额額]|[售总總单單][价價]|收[费費]|扣[减減]|使用(?:[门門]票|代[币幣]|金[币幣]|[钻鑽]石)|'
+    r'placeorder|consumption|use(?:an?|the|your)?(?:item|stamina|energy|ticket|currency|crystal|coin|gem|[体體]力|精力)|'
+    r'(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd)\d|\d(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd|元|円)',re.I)
+_OTHER_PROMPT = re.compile(
+    r'[账帐帳][号號]|登[录錄入]|[验驗][证證]|[协協][议議]|密[码碼]|[实實]名|[扫掃][码碼]|'
+    r'[删刪]除角色|重新挑[战戰]|退出游[戏戲]|不可撤[销銷]|无法撤销|不可逆|'
+    r'deletecharacter|exitgame|irreversible|cannotbeundone')
+_DIALOG_MARKERS = {
+    'update': re.compile(r'更新已完成|重新[启啟][动動][游遊][戏戲]|updatecompleted?|theupdateiscomplete|restartthegame'),
+    'receipt': re.compile(r'[获獲]得道具|itemsobtained'),
+    'story': re.compile(r'跳过.{0,8}(?:剧情|对话|动画)|剧情梗概|继续观看|'
+                        r'skip(?:(?:the)?current|the|this)?(?:story|dialogue|cutscene|animation)|'
+                        r'storysummary|storysynopsis|storyrecap|plotsummary')
+}
+
+
+def dialog_conflict(rows,expected):
+    """Reject mixed dialogs. Only the caller's own title may be present."""
+    text=warning_text(rows)
+    # warning_text drops punctuation, including the minus sign. Check the
+    # original physical rows separately, keeping date separators out.
+    return bool(SPENDING.search(text) or DIALOG_SPENDING.search(text)
+                or re.search(r'(?<!\d)[-−–—]\d',lines(rows))
+                or _OTHER_PROMPT.search(text) or identity_prompt(rows)
+                or any(marker.search(text) for kind,marker in _DIALOG_MARKERS.items() if kind!=expected))
+
 
 _UPDATE_CONFLICT = re.compile(
     r'取消|[选選][择擇]|是否|同意|[账帐帳][号號]|[协協][议議]|'
@@ -157,16 +187,27 @@ _UPDATE_CONFLICT = re.compile(
     r'draw|gacha|resetaccount|delete')
 
 
-def update_conflict(rows):
-    """Reject competing actions even if OCR split the warning into boxes."""
+def control_conflict(rows,expected):
+    """Restart and story controls both exclude reward, choice and consent prompts."""
     text = warning_text(rows)
-    if _UPDATE_CONFLICT.search(text) or SPENDING.search(text) or _RISK.search(text) or identity_prompt(rows):
+    if _UPDATE_CONFLICT.search(text) or _RISK.search(text) or dialog_conflict(rows,expected):
         return True
+    if expected!='update':return bool(re.search(r'确认|confirm',text))
     # Exclude only the intact expected button. Another confirmation may be
     # split into boxes which arrived in reverse order outside the panel.
     extra = [(s, x, y) for s, x, y in rows if not
              (token(s) in ('confirm', '确认') and 583 <= x <= 705 and 448 <= y <= 498)]
     return bool(re.search(r'确认|confirm', warning_text(extra)))
+
+
+def update_conflict(rows):
+    # Match the English restart rule for the three-anchor CN prompt. If a
+    # second message overlaps the restart line, its fragments may not form
+    # a readable warning even in physical order.
+    notices=sum(bool(_DIALOG_MARKERS['update'].search(token(s))) for s,_,_ in rows)
+    if notices>1:return True
+    if notices and sum(350<=x<=930 and 200<=y<=513 for _,x,y in rows)>3:return True
+    return control_conflict(rows,'update')
 
 
 def update_button(rows):

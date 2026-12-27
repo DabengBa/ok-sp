@@ -59,6 +59,8 @@ WAIT='正在识别登录、月卡或日常任务进度 · 未确认页面时不�
 WORLD_GRACE=8.  # The world HUD can precede the login overlay by several seconds.
 RESTART_GRACE=90.
 CONFIRM_RETRY=5.
+# Time the whole observation, including a blocked capture and OCR.
+INPUT_FRAME_MAX_AGE=1.3
 ENTRY=re.compile(r'(?:请)?(?:点击|轻触)?(?:屏幕|任意位置|任意处)?(?:进入游戏|开始游戏|进入白银之城|进入|开始|继续)')
 ACCOUNT=re.compile('密码|验证码|扫码|二维码|登录账号|账号登录|帐号登录|手机登录|手机号|短信登录|实名|人脸验证|扫码登陆|通行证登录|切换登录方式|[+]86')
 REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|重新下载|卸载游戏')
@@ -68,7 +70,7 @@ OTHER_ACTION=re.compile(r'是否|[确確][定认認]|取消|同意|[选選][择�
                         r'confirm|cancel|agree|accept|[连連][接线線]失[败敗]|操作失[败敗]|'
                         r'[请請][检檢]查(?:您的?)?[网網][络絡路]')
 TITLE_POINT=(640,509)
-RECEIPT_HEADINGS={'月卡奖励','小月卡奖励','获得道具'}
+RECEIPT_HEADINGS={'月卡奖励','小月卡奖励','获得道具','登录奖励','每日登录奖励'}
 
 
 def official_identity(path):
@@ -337,7 +339,14 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
         return Cue('review')
     if re.search('Confirm|Cancel|Purchase|BuyNow|SelectCharacter|Reconnecting|Connecting|Loading|Error|Maintenance|Retry|確認|購買|載入中|連線中',words,re.I):
         return Cue('idle')
-    if '点击领取' in words or '点击空白区域关闭' in words:
+    card='点击领取' in words or '点击空白区域关闭' in words
+    prompt=one(CONTINUE,215,240,1065,710)
+    if card or reward or prompt:
+        # A matched footer or a template must not bypass a second dialog.
+        # Exclude only entire known headings, never a partial OCR match.
+        body=[row for row in rows if row[0] not in RECEIPT_HEADINGS]
+        if game_text.dialog_conflict(body,'receipt'):return Cue('idle')
+    if card:
         days=[match[1] for s,x,y in rows if 575<=x<=737 and 174<=y<=225
               and (match:=re.fullmatch(r'剩余天数[:：]?([0-9]{1,4})天?',s))]
         # The post-claim card retains the same artwork and remaining days.
@@ -348,7 +357,6 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
             point=one(label,582,539,698,592)
             if point:return Cue(kind,point,days[0])
         return Cue('idle')
-    prompt=one(CONTINUE,215,240,1065,710)
     if reward or prompt:
         if reward and prompt and any(abs(a-b)>20 for a,b in zip(reward,prompt)):
             return Cue('idle')
@@ -800,10 +808,12 @@ def dismiss_config_error(parent,path,stop,background=False,*,mouse_guard=False):
         reader=Vision()
         point=config_error(reader.words(img,0,0,width,height,.78,2),width,height)
         if not point or stop.wait(.08):return False
+        captured=time.monotonic()
         fresh=cap.grab(h)
         if img.shape!=fresh.shape:return False
         confirm=config_error(reader.words(fresh,0,0,width,height,.78,2),width,height)
         if not confirm or max(abs(a-b) for a,b in zip(confirm,point))>6:return False
+        if time.monotonic()-captured>INPUT_FRAME_MAX_AGE:return False
         return click(identity,confirm,img.shape,stop,valid,bg,mouse_guard=mouse_guard)
     except RuntimeError:
         return False
@@ -1017,13 +1027,13 @@ class Entry(QObject):
                                 def refresh_update():
                                     if not same_update():return False
                                     try:
-                                        raw=cams[0].grab(h)
                                         stamp=time.monotonic()
+                                        raw=cams[0].grab(h)
                                         if Viewport.detect(raw)!=layout:return False
                                         fresh=self.detect(layout.frame(raw),False,reader)
                                     except (RuntimeError,ValueError):return False
                                     end=time.monotonic()
-                                    return (original.matches(fresh) and end-stamp<=1.3 and
+                                    return (original.matches(fresh) and end-stamp<=INPUT_FRAME_MAX_AGE and
                                             end-when<RESTART_GRACE and same_update())
                                 result='changed'
                                 if refresh_update():
@@ -1275,7 +1285,7 @@ class Entry(QObject):
                     return READY
                 wake_key=(identity,'account' if auto_login else 'title')
                 if (bg and profile.international and cue.stage=='title_hint' and not launcher
-                        and allow_start and not expired and not pinned and now-captured<=1.3
+                        and allow_start and not expired and not pinned and now-captured<=INPUT_FRAME_MAX_AGE
                         and (identity,'enter') not in flow.used and wake_key not in cursor_woken):
                     if wake_background_title(self.run_identity,layout,self.stop):
                         cursor_woken.add(wake_key)
@@ -1285,7 +1295,7 @@ class Entry(QObject):
                     flow.previous=None
                     continue
                 if (not expired and allow_start and not launcher and not bg and not manual_login
-                        and not getattr(self,'account_locked',False) and now-captured<=1.3
+                        and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
                         and (auto_login or cue.kind=='enter' or cue.stage=='title_hint')
                         and (identity,'enter') not in flow.used and wake_key not in cursor_woken):
                     woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard)
@@ -1343,13 +1353,13 @@ class Entry(QObject):
                         trace_ui('entry',cue.kind,'blocked',elapsed_ms=elapsed*1000)
                         pause(cue.kind,f'小月卡{name}页仍在，不重复点击')
                         continue
-                    if pending_card and elapsed>=2 and now-captured<=1.3:
+                    if pending_card and elapsed>=2 and now-captured<=INPUT_FRAME_MAX_AGE:
                         account_changed=False
                         def refresh_card():
                             nonlocal account_changed
+                            checked=time.monotonic()
                             try:raw=cams[0].grab(h)
                             except RuntimeError:return False
-                            checked=time.monotonic()
                             if Viewport.detect(raw)!=layout:return False
                             frame=layout.frame(raw)
                             fresh=self.detect(frame,False,reader)
@@ -1360,7 +1370,7 @@ class Entry(QObject):
                                     account_changed=bool(current_uid)
                                     return False
                             end=time.monotonic()
-                            return end-checked<=1.3 and end-flow.monthly_time<=8
+                            return end-checked<=INPUT_FRAME_MAX_AGE and end-flow.monthly_time<=8
                         sync=getattr(self.plan,'cursor_sync',True)
                         retry_of=card_operation.op_id if card_operation else None
                         finish_card('no_response')
@@ -1408,7 +1418,7 @@ class Entry(QObject):
                     if watch:show('等待游戏启动' if watch[2]=='start' else '等待进入大世界')
                     else:show('等待官方启动器就绪' if launcher else WAIT)
                     continue
-                if time.monotonic()-captured>1.3 or (not bg and pressed()):continue
+                if time.monotonic()-captured>INPUT_FRAME_MAX_AGE or (not bg and pressed()):continue
                 if cue.kind=='confirm':save('confirm',img)
                 retry=cue.kind=='enter' and flow.pending_enter is not None
                 if cue.kind in CARDS:
@@ -1424,7 +1434,7 @@ class Entry(QObject):
                         except (RuntimeError,ValueError):return False
                         return (cue.matches(current) and not self.stop.is_set() and not down(0x77)
                                 and locate()==h and game_identity(h)==self.run_identity
-                                and time.monotonic()-checked<=1.3)
+                                and time.monotonic()-checked<=INPUT_FRAME_MAX_AGE)
                     attempt=retry_title(identity,cue,layout,self.stop,refresh_title,
                                         cursor_sync=getattr(self.plan,'cursor_sync',True),mouse_guard=mouse_guard)
                     if attempt!='sent':

@@ -118,6 +118,35 @@ def t(text: str, **kwargs: Any) -> str:
     return _format_safe(translated, text, kwargs)
 
 
+def _short_run_part(text: str) -> str:
+    """Localize each status field without changing the runner's raw messages."""
+    if text in _strings:
+        return t(text)
+    for prefix in ('等待核对', '核对'):
+        if text.startswith(prefix) and text[len(prefix):] in _strings:
+            return t(prefix+'{target}', target=t(text[len(prefix):]))
+    timeout = re.fullmatch(r'等待(.+)超时，已停止操作', text)
+    if timeout and timeout[1] in _strings:
+        return t('等待{target}超时，已停止操作', target=t(timeout[1]))
+    for pattern, template in _SHORT_RUN_FIELDS:
+        match = pattern.fullmatch(text)
+        if match:
+            return t(template, **match.groupdict())
+    return text
+
+
+_SHORT_RUN_FIELDS = (
+    (re.compile(r'(?P<count>\d+) 局'), '{count} 局'),
+    (re.compile(r'周功绩 (?P<value>\d+)/(?P<cap>\d+)'), '周功绩 {value}/{cap}'),
+    (re.compile(r'上局 \+(?P<gain>\d+)'), '上局 +{gain}'),
+    (re.compile(r'(?P<seconds>\d+) 秒'), '{seconds} 秒'),
+    (re.compile(r'精力 (?P<start>\d+) → (?P<end>\d+)，余额下降，未重开，请核对精力'),
+     '精力 {start} → {end}，余额下降，未重开，请核对精力'),
+    (re.compile(r'结算后周功绩未增长（(?P<value>\d+)/(?P<cap>\d+)），未重开'),
+     '结算后周功绩未增长（{value}/{cap}），未重开'),
+)
+
+
 def translate_event(text: str) -> str:
     """Translate a worker status/event message via exact lookup then regex rules."""
     if not text or _language == DEFAULT_LANGUAGE:
@@ -133,6 +162,13 @@ def translate_event(text: str) -> str:
         mode, state, method, event, size, fit = status.groups()
         suffix = ' · ' + t(fit) if fit else ''
         return f'{t(mode)} · {t(state)} · {method} · {translate_event(event)} / {size}{suffix}'
+    hotel = '希尔伯特旅馆 · '
+    if text.startswith(hotel):
+        part = text[len(hotel):]
+        if part in _strings or part.startswith('速刷 · '):
+            return t(hotel) + translate_event(part)
+    if text.startswith('速刷 · '):
+        return ' · '.join(_short_run_part(part) for part in text.split(' · '))
     move = re.fullmatch(r'(.+) · (\d+) 米 · (前进|靠近|向左|向右|后退|左转|右转)', text)
     if move:
         return f'{move[1]} · {move[2]} m · {t(move[3])}'

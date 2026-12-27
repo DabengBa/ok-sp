@@ -77,6 +77,26 @@ class Durable(unittest.TestCase):
                 self.assertEqual(ledger.rounds,1)
                 self.assertIsNone(ledger.pending)
 
+    def test_resumed_vine_loss_adds_a_hold_even_if_the_round_was_counted(self):
+        from queue_ledger import VINE_LOSS_STEP
+        j=Journal(self.root/'vine-resume')
+        j.begin('vine',managed_free=True)
+        j.dispatch()
+        ledger=j.accounts.open('vine',{'leisure':0},dict(mode='repeat',rounds=1))
+        step='完成第1局'
+        ledger.checkpoint(step)
+        with patch.object(j,'save',wraps=j.save) as save:
+            ledger.checkpoint(step,vine_loss=True)
+            ledger.checkpoint(step,vine_loss=True)
+            save.assert_called_once_with()
+        restored=Journal(j.path.parent)
+        self.assertTrue(restored.accounts.vine_loss_pending)
+        steps=restored.accounts.rows['vine']['steps']
+        self.assertEqual((steps.count(step),steps.count(VINE_LOSS_STEP)),(1,1))
+        self.assertEqual(ledger.rounds,1)
+        self.assertFalse(ledger.can_exit_vine_loss('竞秘失败'))
+        self.assertFalse(restored.can_resume_managed(command('-t 4 -e --budget 0'.split())))
+
     def test_completed_task_cannot_reappear_as_pending_on_restart(self):
         self.j.advance()
         data=json.loads(self.j.path.read_text('utf8'))

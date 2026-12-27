@@ -109,15 +109,23 @@ def story_cursor(img):
             return True
     return False
 
-STORY_RISK=re.compile(game_text.SPENDING.pattern+
+STORY_RISK=re.compile(game_text.SPENDING.pattern+'|'+game_text.DIALOG_SPENDING.pattern+
                       r'|付出|代币|金币|钻石|损失|放弃|[删刪]除|重置|提交|交付|出售|[领領]取|claim|collect',re.I)
+_CN_SKIP=re.compile(r'跳过.{0,8}(?:剧情|对话|动画)')
 
 
 def _story_conflict(rows):
     text=game_text.warning_text(rows)
-    return (STORY_RISK.search(text) or game_text.identity_prompt(rows) or
-            re.search(r'[账帐帳][号號]|登[录錄入]|[验驗][证證]|[协協][议議]|密[码碼]|'
-                      r'实名|[扫掃][码碼]|[选選][择擇][奖獎][励勵]|[抽招][取募]|破幕|summon|recruit',text))
+    return (STORY_RISK.search(text) or game_text.dialog_conflict(rows,'story') or
+            re.search(r'[选選][择擇][奖獎][励勵]|[抽招][取募]|破幕|summon|recruit',text))
+
+
+def _mixed_questions(rows):
+    # Check each OCR pass on its own. A second question must not inherit
+    # approval from a nearby skip label or from the previous frame.
+    text=game_text.lines(rows)
+    return (text.count('是否')>1 or len(_CN_SKIP.findall(text))>1
+            or re.search(r'是否(?!(?:确认|确定|要)?跳过)',text))
 
 
 @dataclass(frozen=True)
@@ -169,7 +177,7 @@ def story(top, bottom, mid, cfg, pending):
         msg = "".join(t for t,_,_ in mid)
         yes = [(x,y) for t,x,y in mid if t in ("确定","确认","确认跳过")]
         cancel = [(x,y) for t,x,y in mid if t=="取消"]
-        if _story_conflict(mid) or _story_conflict(top):
+        if _story_conflict(mid) or _story_conflict(top) or _mixed_questions(mid) or _mixed_questions(top):
             return Seen('剧情弹窗含其他操作，等待手动确认')
         if (len(yes)==len(cancel)==1 and 710<yes[0][1]<1110 and cancel[0][0]<1280<yes[0][0]
                 and sum(t in ("确定","确认","确认跳过") for t,_,_ in top)<=1
@@ -179,13 +187,13 @@ def story(top, bottom, mid, cfg, pending):
                 and all(any(t==key and abs(x-u)<=28 and abs(y-v)<=20 for key,u,v in mid
                             if key in ("取消","确定","确认","确认跳过"))
                         for t,x,y in top+mid if abs(y-yes[0][1])<=24 or t in ("取消","确定","确认","确认跳过"))
-                and re.search('跳过.{0,8}(剧情|对话|动画)',msg)):
+                and _CN_SKIP.search(msg)):
             return StoryConfirmation("确认跳过剧情","confirm",yes[0],rows=tuple(sorted(mid)+sorted(top)))
         if yes or cancel:return Seen('未核实跳过剧情确认框，等待手动处理')
         return Seen("等待跳过提示")
     skip = [(x,y) for t,x,y in top if t in ("跳过","跳过剧情","跳过动画","跳过对话","跳过Esc","Esc跳过")]
     if english:
-        if game_text.update_conflict(top+bottom+mid):return Seen('剧情弹窗含其他操作，等待手动确认')
+        if game_text.control_conflict(top+bottom+mid,'story'):return Seen('剧情弹窗含其他操作，等待手动确认')
         controls={game_text.token(t) for t,_,_ in top}
         history=bool(controls & {'dialoguehistory','dialoguelog','storylog','dialoguerecord','autodialogue'}
                      or {'auto','history'}<=controls)
@@ -215,7 +223,8 @@ def story(top, bottom, mid, cfg, pending):
 def story_summary(words, cfg):
     """The summary page shown after a story skip: 剧情梗概 + 继续观看/跳过剧情."""
     if not (cfg.get('skip') or cfg.get('talk')):return None
-    if (_story_conflict(words) or any(game_text.token(t) in ('确定','确认','取消','確認','確定',
+    if (_story_conflict(words) or '是否' in game_text.warning_text(words)
+            or any(game_text.token(t) in ('确定','确认','取消','確認','確定',
             'confirm','ok','yes','no','cancel') for t,_,_ in words)):
         return None
     title=[(x,y) for t,x,y in words if t.startswith('剧情梗概')]
@@ -225,7 +234,7 @@ def story_summary(words, cfg):
         controls=[(game_text.token(t),x,y) for t,x,y in words]
         heading=[(x,y) for t,x,y in controls if t in ('storysummary','storysynopsis','storyrecap','plotsummary')]
         if heading:
-            if (title or watch or skip or game_text.update_conflict(words)
+            if (title or watch or skip or game_text.control_conflict(words,'story')
                     or any(t in ('confirm','ok','yes','no','确认') for t,_,_ in controls)
                     or sum(y>=1020 for _,_,y in controls)!=2):return None
             title=heading

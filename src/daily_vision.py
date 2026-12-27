@@ -420,18 +420,21 @@ def pass_reward_dialog(img,reader):
     if reader is None:return None
     def compact(rows):
         return ''.join(re.sub(r'\s+','',s) for s,_,_ in sorted(rows,key=lambda r:r[1]))
-    def unsafe(rows):
+    def unsafe(rows,*,header=False):
         # Check OCR order and physical lines. Punctuation is ignored here
         # only to veto split warnings such as Top-up, never to match Confirm.
-        if re.search(r'[-−–—]\d',game_text.lines(rows)) or any(game_text.token(s)=='use' for s,_,_ in rows):
+        if re.search(r'[-−–—]\d',game_text.lines(rows)) or any(
+                game_text.token(s) in ('use','领取奖励','領取獎勵','claimreward','claimrewards','claimall')
+                for s,_,_ in rows):
             return True
         warning=game_text.warning_text(rows)
-        return (game_text.risk(rows) or game_text.risk([(warning,0,0)])
+        return (game_text.dialog_conflict(rows,'receipt' if header else None)
+                or game_text.risk(rows) or game_text.risk([(warning,0,0)])
                 or _PASS_RISK.search(warning) or _PASS_RISK.search(game_text.token(compact(rows))))
     try:
         header=reader.words(img,455,118,825,193,.80,1.75)
         title=compact(header)
-        if unsafe(header):return ()
+        if unsafe(header,header=True):return ()
         normalized=game_text.token(title)
         english=normalized=='itemsobtained'
         if '获得道具' not in title and 'itemsobtained' not in normalized:return None
