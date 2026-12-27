@@ -84,6 +84,13 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(room_context(self.v,self.img)[1],2)
         self.img[166:176,[172,173]]=220
         self.assertEqual(room_context(self.v,self.img)[1],3)
+        # OCR misreads III as 川/山 against dark wallpaper; still requires three stems.
+        for bad in ('川','山'):
+            self.v.words.return_value=[('辉煌岁月层级难度'+bad,110,171)]
+            self.assertEqual(room_context(self.v,self.img),('辉煌岁月层级',3))
+        self.img[166:176,[172,173]]=0
+        self.assertIsNone(room_context(self.v,self.img))
+        self.img[166:176,[172,173]]=220
         # Real 1080p pause stems sit at x=169-170, 174-175, 179 (+2.5..3 px vs 1440p).
         # '度' right edge at x=159 must not fake a third stem for II.
         self.pause[-1]=('辉煌岁月层级难度II',112,223)
@@ -508,3 +515,21 @@ class RecoveryTests(unittest.TestCase):
         h.recovery.phase='pause'
         self.assertFalse(h.observe(self.img,('战斗中',(),''),self.v,self.cfg,3).action)
         self.assertTrue(h.recovery.halted)
+
+    def test_expired_recovery_skips_slow_route_ocr_to_send_escape(self):
+        h=Hotel()
+        h.recovery.watch(5,True,1.,approaching=True)
+        h.last_frame=31.
+        h.stage='doors'
+        self.v.words.side_effect=None
+        self.v.words.return_value=[('辉煌岁月层级难度川',110,171)]
+        self.img[166:176,[163,167,168,172,173]]=220
+        with patch('hotel.room',return_value='doors'),patch('hotel.score',return_value=.96), \
+                patch('hotel.floor_number',return_value=5), \
+                patch.object(h.route,'observe',side_effect=AssertionError('route.observe should be skipped')):
+            s1=h.observe(self.img,None,self.v,self.cfg,31.5)
+            self.assertFalse(s1.action)
+            self.assertIn('过门超时',s1.label)
+            s2=h.observe(self.img,None,self.v,self.cfg,32.0)
+            self.assertEqual(s2.action,'menu')
+            self.assertEqual(h.recovery.expected,('辉煌岁月层级',3))

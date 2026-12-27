@@ -44,7 +44,7 @@ def room_context(v,img):
     # three thin, separated gold stems at the actual HUD label, not a
     # cached preference. A diagonal V must not count as another stem.
     for tier in TIERS:
-        if not any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','')):continue
+        if not any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','川','山','')):continue
         start=158+15*(len(tier)-6)
         if has_three_stems(img,start,166):
             return tier,3
@@ -196,6 +196,14 @@ class DoorRecovery:
         self.crossing=False
         self.extended=False
         self.progress_at=None
+
+    def expired(self,now):
+        if self.phase or self.since is None:return False
+        timeout=(CROSSING_LIMIT if self.extended else CROSSING_TIMEOUT) if self.crossing else SEARCH_TIMEOUT
+        if now-self.since<timeout:return False
+        # Do not skip fresh route progress while a crossing can still earn the extra 10s.
+        return not (self.crossing and not self.extended and self.progress_at is not None
+                    and now-self.progress_at<=PROGRESS_WINDOW)
 
     def watch(self,floor,verified,now,*,approaching=False,progress=False,entry=None,reader=None,img=None):
         if self.phase:return

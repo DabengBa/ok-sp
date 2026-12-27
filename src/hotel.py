@@ -4,7 +4,7 @@ from project_paths import ASSETS
 import cv2
 import numpy as np
 from vision import Seen,interaction_badge,interaction_label
-from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent
+from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent,floor_number
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,StayRetry,header,TIERS
 from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
@@ -1053,6 +1053,19 @@ class Hotel:
                     return self.phone.approach(img,g,v,now,score(g,'key'),background=self.route.background)
                 self.route.click_ms=cfg.get('hotel_click_ms',100)
                 self.route.grapple_enabled=bool(cfg.get('hotel_grapple') and cfg.get('hotel_start') and interaction_label()=='F')
+                if stage in ('doors','shop_exit') and v is not None and now>=self.route.until:
+                    shop=self.route.inside_shop or stage=='shop_exit'
+                    verified_door=(not timed_battle(g) and
+                        ((not shop and score(g,'doors')>.80) or has_door_objective()))
+                    if verified_door and self.recovery.expired(now) and self.recovery.floor:
+                        # Skip full-width doorway OCR once the room timeout has run out;
+                        # otherwise >2s frames keep triggering slow_frame=True and clearing
+                        # recovery.last before the two-frame pause check can send Esc.
+                        floor=floor_number(g,img,v)
+                        if floor==self.recovery.floor:
+                            recovery=self.recovery.watch(floor,True,now,reader=v,img=img,
+                                entry=self.entry.setup.context if self.entry.clicked else None)
+                            if recovery:return recovery
                 route=self.route.observe(img,g,stage,now,v)
                 if stage in ('doors','shop_exit') and v is not None and now>=self.route.until:
                     # A vendor prompt can coexist with the exit objective.
