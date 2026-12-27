@@ -812,10 +812,17 @@ class Route:
 
     def todo(self,target):
         state=self.page('world','menu',*F2)
+        if state=='world':
+            self.send('todo')
+            self.wait(.46)
+            state=self.page('world','menu',*F2)
+            if state=='world':
+                self.note('日常 · 快捷待办未打开，改由菜单进入')
+                self.send('menu')
+                state=self.page('menu')
         if state=='menu':
             point=self.stable(lambda a:dv.menu_point(a,'f2',self.reader),'游戏菜单未显示待办事项')
             self.click(*point)
-        elif state=='world':self.send('todo')
         if state not in F2:
             self.wait(.46)
             state=self.page(*F2)

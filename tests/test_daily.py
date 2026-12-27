@@ -192,6 +192,18 @@ class DailyTakeover(unittest.TestCase):
             img[y:y+h,x:x+w]=dv.T['training'][:,:,None]
             self.assertIsNone(dv.training_tab(reader,img))
 
+    def test_todo_falls_back_to_menu_when_hotkey_stays_in_world(self):
+        r=self.route(budget=210)
+        r.page.side_effect=['world','world','menu','todo']
+        r.stable.return_value=(302,232)
+        r.wait=Mock()
+        r.click=Mock()
+        r.open_training=Mock()
+        r.todo('training')
+        self.assertEqual([c.args[0] for c in r.send.call_args_list],['todo','menu'])
+        r.click.assert_called_once_with(302,232)
+        r.open_training.assert_called_once()
+
     def test_training_respects_background_and_retries_only_same_tab(self):
         pt=(458,159)
         for frames,expected in (([()],0),([pt,()],1),([pt,pt,()],2)):
