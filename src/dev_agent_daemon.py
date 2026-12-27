@@ -438,6 +438,24 @@ def _exec_run_step(cmd, bus_dir):
     plan = dv.Plan(**plan_kwargs)
 
     notes = []
+    log_path = bus_dir / f'log_{tag}.txt'
+    def _record_note(msg):
+        notes.append(msg)
+        try:
+            with log_path.open('a', encoding='utf-8') as fh:
+                fh.write(f'{time.strftime("%H:%M:%S")} {msg}\n')
+        except OSError:
+            pass
+    cancel_file = bus_dir / f'cancel_{tag}.request'
+    stop_event = threading.Event()
+    watch_done = threading.Event()
+    def _watch_cancel():
+        while not watch_done.wait(0.25):
+            if cancel_file.exists():
+                cancel_file.unlink(missing_ok=True)
+                stop_event.set()
+                return
+    threading.Thread(target=_watch_cancel, daemon=True).start()
     telemetry = DevTelemetry(ROOT / 'runtime', flag_poll=0.0)
     telemetry._daily_trace_on = True
     if dry_run:
@@ -446,9 +464,9 @@ def _exec_run_step(cmd, bus_dir):
 
     job = SimpleNamespace(
         book=daily.Ledger(plan),
-        stop=threading.Event(),
+        stop=stop_event,
         attack=BasicAttack(),
-        progress=_HeadlessSignal(notes.append),
+        progress=_HeadlessSignal(_record_note),
         telemetry=telemetry,
         ledger=None,
     )
@@ -494,6 +512,7 @@ def _exec_run_step(cmd, bus_dir):
         if route.last_raw is not None and not getattr(exc, '_evidence_saved', False):
             telemetry.on_daily_error(error_msg, label=route.last_note, orig_raw=route.last_raw, layout=route.shape)
     finally:
+        watch_done.set()
         try:
             route.attack.release()
         except Exception:
@@ -1017,6 +1036,101 @@ def _exec_resize_game(cmd, bus_dir):
     }
 
 
+def _exec_enter_game(cmd, bus_dir):
+    import pythoncom
+    import server_profile as sp
+    from entry import Entry, READY
+
+    settings = {}
+    cfg_path = ROOT / 'settings-standard.json'
+    if cfg_path.is_file():
+        settings = json.loads(cfg_path.read_text(encoding='utf-8'))
+    launcher_path = str(cmd.get('launcher_path') or settings.get('launcher_path') or '')
+    tag = str(cmd.get('id', 'enter_game'))
+    log_path = bus_dir / f'log_{tag}.txt'
+    notes = []
+    login_needed = []
+
+    def _log(msg):
+        notes.append(str(msg))
+        try:
+            with log_path.open('a', encoding='utf-8') as fh:
+                fh.write(f'{time.strftime("%H:%M:%S")} {msg}\n')
+        except OSError:
+            pass
+
+    entry_obj = Entry()
+    entry_obj.plan = SimpleNamespace(
+        launch=True,
+        background=bool(cmd.get('background', True)),
+        mouse_guard=bool(cmd.get('mouse_guard', True)),
+        monthly_prompt=bool(cmd.get('monthly_prompt', True)),
+    )
+    entry_obj.server_profile = sp.from_settings(settings)
+    entry_obj.account_locked = False
+    entry_obj.progress.connect(_log)
+    entry_obj.login_required.connect(lambda: (login_needed.append(True), _log('LOGIN_REQUIRED')))
+
+    # Bring an existing launcher window above background windows once so Qt/WGC renders it.
+    from entry import launcher_window
+    from screen import locate, w, win32con
+    if not locate() and launcher_path:
+        lh = launcher_window(launcher_path)
+        if lh:
+            try:
+                w.ShowWindow(lh, win32con.SW_RESTORE if w.IsIconic(lh) else win32con.SW_SHOW)
+                w.SetWindowPos(lh, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                               win32con.SWP_NOMOVE | win32con.SWP_NOSIZE)
+                w.SetWindowPos(lh, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                               win32con.SWP_NOMOVE | win32con.SWP_NOSIZE)
+                w.SetForegroundWindow(lh)
+                _log(f'已前置官方启动器 hwnd={lh}')
+            except Exception as exc:
+                _log(f'前置启动器提示: {exc}')
+            time.sleep(1.0)
+
+    cancel_file = bus_dir / f'cancel_{tag}.request'
+    watch_done = threading.Event()
+    def _watch_cancel():
+        while not watch_done.wait(0.25):
+            if cancel_file.exists():
+                cancel_file.unlink(missing_ok=True)
+                entry_obj.stop.set()
+                return
+    threading.Thread(target=_watch_cancel, daemon=True).start()
+
+    folder = ROOT / 'runtime' / 'entry' if settings.get('entry_record', True) else None
+    pythoncom.CoInitialize()
+    try:
+        result = entry_obj.loop(launcher_path, folder)
+    finally:
+        watch_done.set()
+        pythoncom.CoUninitialize()
+
+    return {
+        'ok': result == READY,
+        'op': 'enter_game',
+        'result': result,
+        'login_required': bool(login_needed),
+        'notes': notes[-40:],
+    }
+
+
+def _exec_launch_gui(cmd, bus_dir):
+    import psutil
+    for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+        try:
+            cmdl = ' '.join(proc.info.get('cmdline') or [])
+            if 'app.py' in cmdl and 'ok-sp' in cmdl.lower():
+                return {'ok': True, 'op': 'launch_gui', 'already_running': True, 'pid': proc.info['pid']}
+        except (psutil.Error, OSError):
+            continue
+    pyw = ROOT / '.venv' / 'Scripts' / 'pythonw.exe'
+    exe = str(pyw if pyw.is_file() else sys.executable)
+    proc = subprocess.Popen([exe, '-X', 'utf8', str(ROOT / 'app.py')], cwd=str(ROOT), close_fds=True)
+    return {'ok': True, 'op': 'launch_gui', 'already_running': False, 'pid': proc.pid}
+
+
 HANDLERS['child_probe'] = _exec_child_probe
 HANDLERS['child_tests'] = _exec_child_tests
 HANDLERS['child_enable'] = _exec_child_enable
@@ -1024,6 +1138,62 @@ HANDLERS['child_daemon'] = _exec_child_daemon
 HANDLERS['child_launch_workspace'] = _exec_child_launch_workspace
 HANDLERS['run_hotel'] = _exec_run_hotel
 HANDLERS['resize_game'] = _exec_resize_game
+HANDLERS['enter_game'] = _exec_enter_game
+def _exec_probe_launcher(cmd, bus_dir):
+    import ctypes
+    import win32gui, win32ui, win32con
+    from entry import launcher_window
+    cfg_path = ROOT / 'settings-standard.json'
+    settings = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.is_file() else {}
+    lp = str(cmd.get('launcher_path') or settings.get('launcher_path') or '')
+    h = launcher_window(lp)
+    if not h:
+        return {'ok': False, 'error': 'launcher_not_found'}
+    out = {'hwnd': h, 'ex_before': hex(win32gui.GetWindowLong(h, -20) & 0xFFFFFFFF)}
+    if cmd.get('unlayer'):
+        ex = win32gui.GetWindowLong(h, -20)
+        win32gui.SetWindowLong(h, -20, ex & ~0x80000)
+        win32gui.SetWindowPos(h, 0, 0, 0, 0, 0,
+                              win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_FRAMECHANGED)
+        time.sleep(0.5)
+        out['ex_after'] = hex(win32gui.GetWindowLong(h, -20) & 0xFFFFFFFF)
+    l, t, r, b = win32gui.GetWindowRect(h)
+    w, hh = r - l, b - t
+    out['rect'] = [l, t, r, b]
+    hwndDC = win32gui.GetWindowDC(h)
+    mfcDC = win32ui.CreateDCFromHandle(hwndDC)
+    saveDC = mfcDC.CreateCompatibleDC()
+    bm = win32ui.CreateBitmap()
+    bm.CreateCompatibleBitmap(mfcDC, w, hh)
+    saveDC.SelectObject(bm)
+    pw = {}
+    for flag in (0, 2, 3):
+        ok = ctypes.windll.user32.PrintWindow(h, saveDC.GetSafeHdc(), flag)
+        arr = np.frombuffer(bm.GetBitmapBits(True), dtype=np.uint8).reshape((hh, w, 4))
+        nz = float((arr[:, :, :3].max(axis=2) > 0).mean())
+        pw[str(flag)] = {'ok': int(ok), 'mean': round(float(arr[:, :, :3].mean()), 2), 'nz': round(nz, 3)}
+        if nz > 0.05:
+            p = bus_dir / 'frames' / f'launcher_admin_pw_{flag}.jpg'
+            _save_redacted(p, arr[:, :, :3])
+            pw[str(flag)]['file'] = _rel_runtime(p)
+    win32gui.DeleteObject(bm.GetHandle())
+    saveDC.DeleteDC(); mfcDC.DeleteDC(); win32gui.ReleaseDC(h, hwndDC)
+    out['print_window'] = pw
+    if cmd.get('click_start'):
+        cx = int(round(1100 / 1280 * w))
+        cy = int(round(575 / 720 * hh))
+        lp_arg = (cy << 16) | (cx & 0xFFFF)
+        win32gui.PostMessage(h, win32con.WM_MOUSEMOVE, 0, lp_arg)
+        time.sleep(0.08)
+        win32gui.PostMessage(h, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lp_arg)
+        time.sleep(0.08)
+        win32gui.PostMessage(h, win32con.WM_LBUTTONUP, 0, lp_arg)
+        out['clicked_start'] = [cx, cy]
+    return {'ok': True, 'op': 'probe_launcher', **out}
+
+
+HANDLERS['launch_gui'] = _exec_launch_gui
+HANDLERS['probe_launcher'] = _exec_probe_launcher
 
 
 def _run_one_subprocess(cmd_path, res_path, timeout_sec, bus_dir=DEFAULT_BUS_DIR):
