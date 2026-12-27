@@ -240,7 +240,7 @@ def door_objective(v,img,g):
     if '选择' in line and '房间' in line:
         if ('门进入' in line or (quality>.63 and '扇门进' in line)
                 or (quality>.73 and line=='选择一扇进入下一房间')
-                or (re.fullmatch(r'选择一扇门进.?下一房间',line)
+                or (re.fullmatch(r'选择一扇门进.{0,2}一房间',line)
                     and score(g,'exit')>.75 and score(g,'progress')>.75
                     and score(g,'level')>.75 and not timed_battle(g))):
             return True

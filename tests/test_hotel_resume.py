@@ -22,7 +22,7 @@ class RecoveryTests(unittest.TestCase):
         g=np.zeros((720,1280),np.uint8)
         scores={'doors':.572,'exit':.968,'progress':.928,'level':.797}
         with patch('hotel.score',side_effect=lambda g,k:scores.get(k,0)),patch('hotel.timed_battle',return_value=''):
-            for line in ('选择一扇门进下一房间','选择一扇门进天下一房间'):
+            for line in ('选择一扇门进下一房间','选择一扇门进天下一房间','选择一扇门进一房间'):
                 self.v.words.side_effect=None
                 self.v.words.return_value=[(line,128,203)]
                 self.assertTrue(door_objective(self.v,self.img,g))
