@@ -260,24 +260,28 @@ def daily_page(p,cfg):
     p.daily_fee=caption(tr=False)
 
     choices=QWidget()
+    i18n.bind_attr(choices,'setAccessibleName','每日任务内容')
     grid=QGridLayout(choices)
-    grid.setContentsMargins(0,0,0,0)
+    grid.setContentsMargins(16,11,15,11)
     grid.setHorizontalSpacing(12)
     grid.setVerticalSpacing(6)
-    def check(title,value,index,tip):
+    grid.addWidget(label('每日任务内容',14,True),0,0,1,2)
+    grid.addWidget(caption('先刷历练，再派遣、领奖。保留上次勾选。'),1,0,1,2)
+    def check(title,value,index,tip,*,span=1):
         c=CheckBox('')
-        i18n.bind_attr(c, 'setText', title)
+        # Qt otherwise treats a translated ampersand as a keyboard mnemonic.
+        i18n.bind(c,lambda widget,text:widget.setText(text.replace('&','&&')),title)
         c.setChecked(value)
         i18n.bind_attr(c, 'setToolTip', tip)
-        grid.addWidget(c,index//2,index%2)
+        grid.addWidget(c,2+index//2,index%2,1,span)
         return c
     p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'游戏未运行时打开官方启动器。仅在国服未绑定 UID 且核实到唯一已保存账号时，尝试一次「一键登录」。其他登录、选服和验证请手动完成。')
     p.daily_spend=check('按预算清体力',cfg['daily_spend'],1,'记住勾选状态，按本次上限刷历练，不购买精力')
     p.daily_estate=check('一键派遣',cfg['daily_estate'],2,'先领左上角地产收益，再打开右侧协助并一键派遣。进行中不召回。')
     p.daily_rewards=check('领取日常奖励',cfg['daily_rewards'],3,'历练和派遣后检查城中漫游，再领侦探行令和阶段计划')
     p.manager_daily_budget=check('管家沿用助手体力设置',cfg['manager_daily_budget'],4,
-        '仅管家单次每日任务生效。未传预算时沿用「按预算清体力」和本次体力上限。显式 --budget 优先，包括 0。不会开启咖啡或消耗品。')
-    field(box,'每日任务内容','先刷历练，再派遣、领奖。保留上次勾选。',choices)
+        '仅管家单次每日任务生效。未传预算时沿用「按预算清体力」和本次体力上限。显式 --budget 优先，包括 0。不会开启咖啡或消耗品。',span=2)
+    box.addWidget(choices)
     content.addWidget(p.daily_fee)
     targets=surface('inset')
     content.addWidget(targets)

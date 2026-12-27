@@ -518,6 +518,31 @@ class I18nPanelIntegrationTest(unittest.TestCase):
             if hasattr(link, 'caption') and link.caption.isVisible():
                 self.assertGreater(link.caption.width(), 40, f'Caption clipped: {link.caption.text()!r}')
 
+    def test_daily_options_fit_narrow_windows_after_language_changes(self):
+        p = self.make_panel()
+        p.show()
+        p.tasks.select('daily')
+        for width, language in ((900, 'en_US'), (1090, 'zh_CN'), (1090, 'en_US')):
+            with self.subTest(width=width, language=language):
+                p.resize(width, 760)
+                _select_language(p, language)
+                for _ in range(2):
+                    self.qt.sendPostedEvents()
+                    self.qt.processEvents()
+                launch, budget, manager = p.daily_launch, p.daily_spend, p.manager_daily_budget
+                self.assertEqual(i18n.get_language(), language)
+                self.assertEqual(launch.text().replace('&&', '&'), i18n.t('启动并进入游戏'))
+                self.assertTrue(launch.shortcut().isEmpty())
+                self.assertEqual(manager.geometry().left(), launch.geometry().left())
+                self.assertEqual(manager.geometry().right(), budget.geometry().right())
+                self.assertGreater(manager.width(), max(launch.width(), budget.width()))
+                for choice in (launch, budget, p.daily_estate, p.daily_rewards, manager):
+                    self.assertTrue(choice.isVisible())
+                    # Offscreen Qt can have no usable fonts. The grid and shortcut
+                    # checks above apply even when glyph metrics are unavailable.
+                    if choice.fontMetrics().inFont(choice.text()[0]):
+                        self.assertGreaterEqual(choice.width(), choice.sizeHint().width(), choice.text())
+
     def test_update_ui_notes_text_falls_back_to_zh_cn(self):
         entry = {'notes': {'zh_CN': ['修复问题']}}
         with patch.object(update_ui.pyappify, 'entry_notes', side_effect=lambda e, lang: e['notes'].get(lang, [])):
