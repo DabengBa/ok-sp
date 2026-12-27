@@ -6,6 +6,22 @@ from actions import background_input, DEFAULTS, perform, BasicAttack, InputAttem
 from vision import Seen
 
 class Background(unittest.TestCase):
+    def test_foreground_shop_crossing_releases_w_on_focus_loss(self):
+        from actions import duration
+        cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,hotel_cross=True)
+        self.assertEqual(duration('walk',cfg,0),1.08)
+        for option in ('hotel','hotel_route','hotel_cross'):
+            self.assertEqual(duration('walk',dict(cfg,**{option:False}),0),.46)
+        with (patch('actions.w') as win,patch('actions.down',return_value=False),
+              patch('actions.is_game',return_value=True),patch('actions.send') as send,
+              patch('actions.time.sleep') as wait):
+            win.GetForegroundWindow.return_value=10
+            win.GetClientRect.return_value=(0,0,1280,720)
+            wait.side_effect=lambda _:setattr(win.GetForegroundWindow,'return_value',12)
+            seen=Seen('希尔伯特旅馆 · 直穿补给商店门槛','walk',(1038,160))
+            self.assertFalse(perform(10,'walk',seen,cfg,lambda:True,(720,1280)))
+            self.assertEqual([c.args for c in send.call_args_list],[('walk',False),('walk',True)])
+
     def test_foreground_hotel_card_uses_the_selected_number_without_mouse_motion(self):
         import actions
         cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True)

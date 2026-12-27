@@ -276,6 +276,8 @@ def stay_delay(cfg):
 
 
 def duration(move,cfg,default):
+    # A normal approach pulse stops short of the transition plane.
+    if move=='walk' and cfg.get('hotel') and cfg.get('hotel_route') and cfg.get('hotel_cross'):return 1.08
     if move=='click' and cfg.get('stay_click'):return STAY_PRESS
     if move=='hotel_card':return .12
     if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
@@ -1260,15 +1262,12 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 delay=min(.24,max(.045,abs(seen.point[0]-1170)/2000))
             if daily and move in ('left','right') and seen.point:
                 delay=min(delay,max(.065,abs(seen.point[0]-1280)/2800))
-            if (hotel and move=='walk' and seen.point
+            if (hotel and move=='walk' and seen.point and not cfg.get('hotel_cross')
                     and seen.label.startswith('希尔伯特旅馆 · 走向') and seen.label.endswith('门')):
                 if seen.point[1]>=410:delay=.92
                 elif seen.point[1]>=300:delay=.68
                 elif seen.point[1]<180 and 880<=seen.point[0]<=1220:delay=1.20
                 elif seen.point[1]<180 and 800<=seen.point[0]<890:delay=.76
-            if hotel and move=='walk' and cfg.get('hotel_route') and cfg.get('hotel_cross'):
-                # A normal approach pulse stops short of the transition plane.
-                delay=1.08
             if (hotel and move=='walk' and cfg.get('hotel_route') and not cfg.get('hotel_cross')
                     and seen.label=='希尔伯特旅馆 · 短步绕过立柱复核门标'):
                 delay=.27

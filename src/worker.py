@@ -1275,9 +1275,11 @@ class Worker(QObject):
                         cfg=dict(cfg,hotel_search=True)
                     if bg and door_move and hotel.route.pending in ('reframe','reframe_back'):
                         cfg=dict(cfg,hotel_reframe=True)
-                    if bg and hotel_on and move=='walk':
-                        cfg=dict(cfg,hotel_diagonal=hotel.route.pending=='leaf_diagonal',
-                                 hotel_cross=hotel.route.pending in ('leaf_walk','cross'))
+                    if hotel_on and move=='walk':
+                        crossing=hotel.route.pending in ('leaf_walk','cross') if bg else (
+                            door_move and hotel.route.pending=='leaf_walk' and hotel.route.focus_kind=='supply')
+                        cfg=dict(cfg,hotel_diagonal=bg and hotel.route.pending=='leaf_diagonal',
+                                 hotel_cross=crossing)
                     stay=None
                     if sprint_action and move in ('click','menu'):
                         def refresh_sprint():

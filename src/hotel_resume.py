@@ -19,11 +19,15 @@ PAUSE_LABEL=PREFIX+'找门或过门超时 · 打开暂停菜单'
 
 def three_stems(img,x,y):
     if not isinstance(img,np.ndarray):return False
-    bars=img[y:y+10,x:x+16].mean(axis=2)>145
+    # The 1080p HUD places all three strokes about three pixels farther
+    # right than the 1440p HUD at the common 720p scale. Shift the whole
+    # pattern, never widen each stem independently or ignore a fourth one.
+    bars=img[y:y+10,x:x+19].mean(axis=2)>145
     peaks=np.flatnonzero(bars.sum(axis=0)>=8)
     groups=np.split(peaks,np.flatnonzero(np.diff(peaks)>1)+1)
     return (len(groups)==3 and all(len(b)<=2 for b in groups)
-            and all(abs(b.mean()-p)<=1.5 for b,p in zip(groups,(2,7,11)))
+            and any(all(abs(b.mean()-p-offset)<=1.5 for b,p in zip(groups,(2,7,11)))
+                    for offset in (0,3))
             and bars.sum()<=63)
 
 
@@ -33,13 +37,16 @@ def room_context(v,img):
     # On a dark door the last I can disappear in every OCR pass. Require
     # three thin, separated gold stems at the actual HUD label, not a
     # cached preference. A diagonal V must not count as another stem.
-    for tier in TIERS:
-        if not any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','')):continue
-        start=158+15*(len(tier)-6)
-        if three_stems(img,start,166):
-            return tier,3
     found=[(tier,i) for tier in TIERS for i in range(1,len(ROMAN))
            if tier+'难度'+ROMAN[i] in rows]
+    if len(found)>1:return
+    # 川 and quotes are OCR artefacts, not rank aliases. Require the full
+    # tier and the actual three strokes, with no contradictory rank.
+    possible=[tier for tier in TIERS
+              if any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','"','"I','川',''))]
+    if len(possible)==1 and (not found or found[0] in ((possible[0],1),(possible[0],2))):
+        tier=possible[0]
+        if three_stems(img,158+15*(len(tier)-6),166):return tier,3
     return found[0] if len(found)==1 else None
 
 

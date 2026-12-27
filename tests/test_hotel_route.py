@@ -1216,6 +1216,68 @@ class HotelRecovery(unittest.TestCase):
         self.assertEqual(r.observe(img,draw('floor3'),'doors',2.2).action,'walk')
         self.assertEqual(r.pending,'leaf_walk')
 
+    def test_foreground_shop_crest_lost_after_close_approach(self):
+        r=self.hotel.route
+        g=draw('floor3')
+        with patch('hotel_route.floor_number',return_value=(3,12)), \
+             patch('hotel_route.doorway',return_value=('supply',558,104)) as door, \
+             patch('hotel_route.supply_opening',return_value=519):
+            for t in (1.,1.4):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual((s.action,r.pending),('walk','supply'))
+            r.record(s.action,1.9)
+            door.return_value=None
+            self.assertFalse(r.observe(self.img,g,'doors',3.).action)
+            self.assertTrue(r.finishing_crossing(3.))
+            s=r.observe(self.img,g,'doors',3.8)
+            self.assertEqual((s.action,r.pending,s.point),('walk','leaf_walk',(1038,160)))
+            # No record() if live revalidation found the camera moving.
+            self.assertFalse(r.recent_approach(7.))
+            s=r.observe(self.img,g,'doors',5.5)
+            self.assertEqual((s.action,r.pending),('walk','leaf_walk'))
+            r.record(s.action,6.4)
+            self.assertTrue(r.finishing_crossing(6.8))
+            self.assertFalse(r.finishing_crossing(7.6))
+
+    def test_foreground_lamps_do_not_choose_a_door_or_authorize_a_strafe(self):
+        with patch('hotel_route.floor_number',return_value=(3,12)), \
+             patch('hotel_route.doorway',return_value=None), \
+             patch('hotel_route.supply_opening') as lamps:
+            for target,approach,centre,stamp in (('',None,519,1.),('normal',558,519,1.),
+                                                  ('supply',558,578,1.),('supply',558,420,1.),
+                                                  ('supply',558,519,-5.)):
+                r=Route()
+                r.floor,r.total=3,12
+                r.confirmed_room=(3,12)
+                r.approaching=r.near_door=True
+                r.focus_kind,r.approach_x,r.walk_at=target,approach,stamp
+                lamps.return_value=centre
+                for t in (1.8,2.4):
+                    r.observe(self.img,draw('floor3'),'doors',t)
+                    self.assertNotIn(r.pending,('leaf_walk','leaf_diagonal'))
+
+    def test_slow_shop_progress_requires_prior_advance_and_a_walk_to_the_same_door(self):
+        r=self.hotel.route
+        r.floor,r.total,r.door_id=3,12,1
+        r.confirmed_room=(3,12)
+        def check(t,y,want,send=True):
+            r.now,r.door_progress=t,False
+            for _ in range(2):r.propose('supply','走向补给商店门',(610,y),'walk')
+            self.assertEqual(r.door_progress,want,(t,y))
+            if send:r.record('walk',t+.5)
+        check(1,287,False)
+        check(3,281,False)
+        check(5,267,True)
+        check(7,266,False)
+        check(9,261,True)
+        check(11,267,False)
+        check(13,261,False)
+        r.walk_still=True
+        check(15,255,False)
+        r.door_id=2
+        check(17,230,False)
+        r.door_id=1
+        check(19,250,False)
+
     def test_shop_close_offset_blends_forward_and_strafe_after_two_frames(self):
         r=self.hotel.route
         r.background=True

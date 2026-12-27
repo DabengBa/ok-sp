@@ -75,6 +75,31 @@ class RecoveryTests(unittest.TestCase):
         self.img[166:176,161:169]=220
         self.assertEqual(room_context(self.v,self.img)[1],2)
 
+    def test_1080p_room_iii_after_renew_even_when_ocr_reads_quotes(self):
+        from hotel_resume import room_context
+        self.v.words.side_effect=None
+        for suffix in ('"','川'):
+            self.v.words.return_value=[('辉煌岁月层级难度'+suffix,111,172)]
+            self.img[166:176,[163,167,168,172,173]]=218
+            self.assertEqual(room_context(self.v,self.img),('辉煌岁月层级',3))
+            self.img[166:176,172:174]=0
+            self.assertIsNone(room_context(self.v,self.img))
+        self.img[166:176,172:174]=218
+        self.v.words.return_value=[('辉煌岁月层级难度IV',111,172)]
+        self.assertEqual(room_context(self.v,self.img),('辉煌岁月层级',4))
+        self.v.words.return_value.append(('辉煌岁月层级难度II',111,172))
+        self.assertIsNone(room_context(self.v,self.img))
+
+    def test_1080p_pause_iii_requires_three_stems_and_matching_room(self):
+        ctx=('辉煌岁月层级',3)
+        self.v.words.side_effect=lambda a,x,*args: (self.pause if x==18 else
+            [('辉煌岁月层级难度II',111,222)] if x==27 else self.options)
+        self.img[218:228,[169,170,174,175,179]]=210
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
+        self.assertIsNone(pause_choice(self.v,self.img,2,('辉煌岁月层级',2)))
+        self.img[218:228,179]=0
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+
     def setUp(self):
         self.v=Mock()
         self.context=('辉煌岁月层级',4)
