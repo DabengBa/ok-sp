@@ -1304,7 +1304,7 @@ class Route:
             # station or vendor prompt proves we are already inside this shop.
             if not self.inside_shop and reader is not None:
                 self.inside_shop=any(t in ('恢复生命值','购买') for t,_,_ in
-                                     reader.words(img,25,75,1255,411,.73,1.4))
+                                     reader.words(img,25,75,1255,411,.73,1.))
             if self.inside_shop and target and target[0]=='supply':target=None
         self.observed_marker=target is not None
         # The avatar can cover the gold band on the left. A fresh shop
