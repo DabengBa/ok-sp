@@ -1791,7 +1791,7 @@ class Route:
                     self.walks+=1
                     self.approaching=True
                     self.near_door=point[1]<135
-                    if point[1]<168:self.cross_until=now+1.35
+                    if point[1]<168:self.cross_until=now+(2.6 if point[1]<135 else 1.35)
         self.last=self.pending=None
         self.waiting=''
         if name=='card_pick':
