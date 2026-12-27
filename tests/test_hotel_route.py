@@ -612,6 +612,18 @@ class HotelRecovery(unittest.TestCase):
             self.assertLess(abs(x-860-w//2),3)
             self.assertGreater(y,370)
 
+    def test_covered_battle_label_matches_right_half_only_when_left_is_hidden(self):
+        from hotel_route import covered_battle_label,CAPTION_PATCHES
+        patch=next(p for p in CAPTION_PATCHES if p.shape[1]==22)
+        h,w=patch.shape
+        half=w//2
+        g=np.zeros((720,1280),np.uint8)
+        g[288:288+h,451+half:451+w]=patch[:,half:]
+        self.assertTrue(covered_battle_label(g,275))
+        # A full visible 战斗 caption must not be treated as covered.
+        g[288:288+h,451:451+half]=patch[:,:half]
+        self.assertFalse(covered_battle_label(g,275))
+
     def test_warm_gold_lit_normal_door_accepts_caption_without_falling_back_to_ocr(self):
         from hotel_route import doorway
         g=draw()

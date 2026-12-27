@@ -138,20 +138,28 @@ def battle_caption(g,x,y,size):
 
 
 def covered_battle_label(g,event_y):
-    """A visible 战 beside the avatar is a cue to sidestep, never to enter."""
+    """A visible 战 or 斗 beside the avatar is a cue to sidestep, never to enter."""
     # On a renewed double-door floor the event crest fixes the caption row.
-    # The hat can hide the sword and all of 斗. Reject a complete caption so
-    # the normal door/OCR checks still decide which door to approach.
+    # The hat can hide the sword and either half of 战斗. Reject a complete
+    # caption so the normal door/OCR checks still decide which door to approach.
     strip=g[event_y+5:event_y+40,320:535]
     for patch in CAPTION_PATCHES:
         h,w=patch.shape
         half=w//2
         _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(strip,patch[:,:half],cv2.TM_CCOEFF_NORMED))
-        if q<.80 or u+w>strip.shape[1]:continue
-        label=strip[v:v+h,u:u+w]
-        if np.count_nonzero(label[:,:half]>145)<15 or np.count_nonzero(label[:,half:]>145)>8:continue
-        if cv2.matchTemplate(label,patch,cv2.TM_CCOEFF_NORMED)[0,0]>.55:
-            return True
+        if q>=.80 and u+w<=strip.shape[1]:
+            label=strip[v:v+h,u:u+w]
+            if np.count_nonzero(label[:,:half]>145)>=15 and np.count_nonzero(label[:,half:]>145)<=8:
+                if cv2.matchTemplate(label,patch,cv2.TM_CCOEFF_NORMED)[0,0]>.55:
+                    return True
+        _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(strip,patch[:,half:],cv2.TM_CCOEFF_NORMED))
+        if q>=.80 and u>=half and u-half+w<=strip.shape[1]:
+            label=strip[v:v+h,u-half:u-half+w]
+            if np.count_nonzero(label[:,half:]>145)>=10 and np.count_nonzero(label[:,:half]>145)<=12:
+                fq=cv2.matchTemplate(label,patch,cv2.TM_CCOEFF_NORMED)[0,0]
+                left_q=cv2.matchTemplate(label[:,:half],patch[:,:half],cv2.TM_CCOEFF_NORMED)[0,0]
+                if label[:,:half].std()<10 or left_q<.65:
+                    return True
     return False
 
 
