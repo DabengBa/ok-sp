@@ -533,6 +533,23 @@ class TestEntry(unittest.TestCase):
                     if bg:physical.assert_not_called()
                     if not profile.international:self.assertFalse(any('国际服' in t for t in progress))
 
+    def test_english_10041_bulletins_needs_full_menu_and_unobstructed_start(self):
+        # English UI on the CN client. "New" is a separate badge above Bulletins.
+        rows=[('New',1246,141),('Bulletins',1238,182),('Settings',1238,250),
+              ('Log Out',1238,316),('Repair',1238,383),('Exit',1238,665),
+              ('Version: 1.0.0.41',83,684)]
+        start=[('CLICK TO START',640,509)]
+        self.assertEqual(classify(rows),Cue('idle',stage='title_hint'))
+        self.assertEqual(classify(rows+start),Cue('enter',entry.TITLE_POINT))
+        for i in range(1,len(rows)):
+            self.assertNotEqual(classify(rows[:i]+rows[i+1:]+start).kind,'enter')
+        for text in ('Downloading', 'Voice Pack', 'Confirm', 'Select Server', 'Retry'):
+            with self.subTest(text=text):
+                blocked=classify(rows+start+[(text,644,355)])
+                self.assertFalse(blocked.point)
+                self.assertFalse(blocked.stage=='title_hint')
+        self.assertFalse(classify(rows+[('CLICK START',640,509)]).point)
+
     def test_title_wake_never_uses_unstable_or_obstructed_menu(self):
         menu=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
               ('退出',1238,664),('版本号:1.0.0.36',84,682)]

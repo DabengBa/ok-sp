@@ -140,6 +140,8 @@ def run(app,Panel,runtime,run_id):
         if not owner or owner[0]!=host or api.process_session_id(host)==api.current_session_id():return 2
         app.setQuitOnLastWindowClosed(False)
         panel=Panel(executor=True)
+        import game_start
+        game_start.install(panel)
         executor=Executor(panel,sock,api)
         def error(kind,exc,tb):
             logging.error('独立桌面执行端异常',exc_info=(kind,exc,tb))

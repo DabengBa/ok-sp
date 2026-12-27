@@ -227,9 +227,11 @@ class Tasks(QWidget):
         self.select(key)
         # Paid runs require the named action in the details pane.
         if key=='daily' and self.p.daily_uses_items() and not self.p.entering:
-            self.p.entry_note('尚未启动，核对预算后点右上角「运行任务」')
+            if not self.blocked_by_queue(key):
+                self.p.entry_note('尚未启动，核对预算后点右上角「运行任务」')
             return
         if key=='vine' and self.p.vine_claim.isChecked() and not self.p.brewing:
+            if self.blocked_by_queue(key):return
             notice='已开启领奖，将消耗空闲行程至不足 5 点。确认后点击右上角「自动闯关」。'
             if hasattr(self.p, 'set_vine_status'):
                 self.p.set_vine_status(notice)
@@ -237,8 +239,15 @@ class Tasks(QWidget):
                 self.p.vine_status.setText(i18n.translate_event(notice))
             return
         if key=='coffee' and self.p.cafe_claim.isChecked() and not self.p.brewing:
+            if not self.blocked_by_queue(key):
+                self.p.fee_hint.setText(i18n.t('尚未启动，核对领奖和保留体力后点右上角「开始制作」'))
             return
         self.actions[key].click()
+
+    def blocked_by_queue(self, key):
+        suite=getattr(self.p,'suite',None)
+        return bool(suite is not None and not getattr(suite,'running',False)
+                    and hasattr(suite,'unresolved') and suite.unresolved(key))
 
     def _on_locale_change(self):
         for b in self.filters.values():

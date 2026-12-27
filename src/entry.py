@@ -245,7 +245,7 @@ def international_title(rows):
                 (abs(parts[0][1]-parts[1][1])<=8 and 12<=parts[1][0]-parts[0][0]<=115))
                 and re.fullmatch(pattern,''.join(s for _,_,s in parts),re.I))
     return (row('LogOut|SignOut|登出',1170,287,1275,337)
-            and row('Notices?|Announcements?|公告',1140,159,1275,203)
+            and row('Notices?|Announcements?|Bulletins|公告',1140,159,1275,203)
             and row('Settings?|設定|設置',1170,224,1275,269)
             and row('Repair|修復',1170,354,1275,408)
             and row('Exit|Quit|退出|離開',1170,638,1275,693)
@@ -1194,6 +1194,12 @@ class Entry(QObject):
                     flow.previous=None
                     show('等待有效窗口画面')
                     continue
+                if not launcher and getattr(self,'window_only',False):
+                    # Starting with the assistant never confirms login, a
+                    # character, or a popup inside the client.
+                    if self.stop.is_set():return STOP
+                    self.ready_owner=identity
+                    return READY
                 layout=img.shape if launcher else Viewport.detect(img)
                 if (layout,bg)!=previous_layout:
                     flow.previous=None

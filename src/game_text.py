@@ -21,10 +21,23 @@ _ESTATE = {'assist':'协助', 'assistagain':'再次协助', 'dispatchagain':'再
            'claim':'领取', 'collect':'收取', 'claimall':'一键领取', 'collectall':'一键收取',
            'claimrewards':'领取奖励', 'recall':'召回'}
 _LABELS = {'menu':_MENU, 'training':_TRAINING, 'estate':_ESTATE}
-_RISK = re.compile(r'purchase|buy|price|pay|cost|spend|consume|deduct|recharge|use\d|'
-                   r'topup|refill|subscribe|subscription|unlock|premium|exchange|select|choose|'
-                   r'cancel|refresh|speedup|confirmorder|privacy|agreement|consent|termsof|password|verification|'
-                   r'login|signin|account|[¥￥$€£]')
+# Shared negative OCR evidence for charges, spending and irreversible actions.
+# Keep bare reward names (Energy, 体力) and positive quantities out of this list.
+_SPEND = (
+    r'[购購][买買]|支付|付款|[付花支扣耗收][费費]|扣[除款减減]|消耗|消[费費]|[续續][费費]|[订訂][阅閱购購]|'
+    r'解[锁鎖]|充值|[兑兌][换換]|[订訂][单單]|'
+    r'交易(?:中(?!心)|[确確][认認]|完成|失[败敗])|(?:[确確][认認]|完成|提交|[进進]行)交易|'
+    r'金[额額]|[售总總单單][价價]|'
+    r'使用(?:道具|[门門]票|代[币幣]|金[币幣]|[钻鑽]石|[体體]力|精力|[0-9])|'
+    r'purchase|buy|price|pay|cost|spend|consume|consumption|deduct|charge|recharge|topup|refill|'
+    r'subscribe|subscription|confirmorder|checkout|billing|redeem|renew|exchange|premium|unlock|'
+    r'placeorder|delete|resetaccount|'
+    r'use(?:an?|the|your)?(?:item|stamina|energy|ticket|currency|crystal|coin|gem|[体體]力|精力|[0-9])|'
+    r'(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd)\d|\d(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd|元|円)|'
+    r'[¥￥$€£]|(?<!\d)[-−–—]\d'
+)
+_RISK = re.compile(_SPEND + r'|select|choose|cancel|refresh|speedup|privacy|agreement|consent|termsof|'
+                          r'password|verification|login|signin|account|exitgame|irreversible|cannotbeundone')
 
 
 def label(scope, text):
@@ -123,8 +136,11 @@ def skip_question(text):
 
 def risk(rows):
     """A negative check may reject fragments. Positive controls require exact text."""
-    return bool(_RISK.search(''.join(token(s) for s, _, _ in rows))
-                or len(rows)>1 and _RISK.search(lines(rows)))
+    text=warning_text(rows)
+    raw=''.join(token(s) for s, _, _ in rows)
+    ordered=lines(rows) if len(rows)>1 else ''
+    return bool(_RISK.search(text) or SPENDING.search(text)
+                or re.search(r'(?<!\d)[-−–—]\d',raw+'\n'+ordered))
 
 
 class MenuReader:
@@ -141,12 +157,7 @@ class MenuReader:
 
 # Negative evidence shared by launch, receipts and story dialogs. A reward
 # name such as 体力 or Energy alone says nothing about spending it.
-SPENDING = re.compile(
-    r'[购購][买買]|支付|付款|[付花支扣耗][费費]|扣[除款]|消耗|消[费費]|[续續][费費]|[订訂][阅閱购購]|'
-    r'解[锁鎖]|充值|[兑兌][换換]|[订訂][单單]|使用(?:道具|[体體]力|精力|[0-9])|'
-    r'purchase|buy|price|pay|cost|spend|consume|deduct|charge|topup|refill|subscribe|subscription|'
-    r'confirmorder|checkout|billing|redeem|renew|exchange|use(?:item|stamina|energy|[0-9])|[¥￥$€£]',
-    re.I)
+SPENDING = re.compile(_SPEND, re.I)
 
 # These signals apply inside dialogs, not to unrelated launcher headlines.
 # A resource name or positive quantity alone is never a debit.

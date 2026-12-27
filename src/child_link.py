@@ -81,11 +81,14 @@ def apply_request(p,data):
     if not data['temporary']:raise ValueError('本次任务设置不完整')
     p.suite.plans.restore_temporary(data['temporary'])
     p.daily_exit.setChecked(key=='daily' and data['daily_exit'])
+    p._prepared_task=key
     if key=='command':
         from task_plan import command
         args=command(data['args'])
         if not args or args.check_config:raise ValueError('无效的管家任务')
         p.managed_task=args.exit
+        p._prepared_task=args.task
+        if getattr(p,'window_guard',None):p.window_guard.requested=args.resolution or ''
         return lambda:p.suite.command(args)
     return {'trigger':p.toggle,'daily':p.start_daily,'coffee':p.toggle_coffee,
             'vine':p.start_vine,'advice':lambda:p.start_vine(True),'hotel':p.toggle_hotel,

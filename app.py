@@ -20,6 +20,8 @@ for directory in (CONFIG,LOGS,RUNTIME):
 if sys.stdout is None or PACKAGED:
     sys.stdout=sys.stderr=open(LOGS/'assistant.log',"a",encoding="utf-8",buffering=1)
 from screen import w, win32con, win32process, is_game, locate, read_only
+import game_start
+import managed_session
 from actions import down, DEFAULTS, normalize_story_settings
 from worker import Worker
 from coffee import Coffee
@@ -43,7 +45,7 @@ from PySide6.QtGui import QPixmap,QImage,QIcon
 from PySide6.QtWidgets import QApplication,QMessageBox,QSystemTrayIcon
 from qfluentwidgets import Theme, setTheme
 import dashboard
-from update_ui import Updates, VERSION
+from update_ui import Updates, VERSION, take_launcher_request
 from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
 import resilience
 import i18n
@@ -109,6 +111,8 @@ class Panel(Shell):
         super().__init__()
         from child_control import Control
         self.executor=executor
+        self._game_boot=None
+        self.window_guard=None
         self.child_mode=False
         self.child_control=Control(self)
         self.session=session
@@ -150,6 +154,7 @@ class Panel(Shell):
         self.config_corrupt_backup=None
         cfg=dict(DEFAULTS,**TASK_PREFERENCES,combat_mode='simple',theme='dark',language=i18n.DEFAULT_LANGUAGE,child_mode=False,mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  close_launcher_after_start=True,background_mute=False,
+                 launch_on_open=False,auto_start_game=True,auto_resize_game=True,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,manager_daily_budget=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,cafe_quick_finish=False)
@@ -416,6 +421,7 @@ class Panel(Shell):
 
     def refresh_window(self, force=False):
         h=None if self.child_mode else locate()
+        if self.window_guard:game_start.check_window(self,h)
         # Validation loads the real preferences but must never touch game audio.
         if not self.config_check and not self.child_control.active:self.suite.tick(h)
         if self.child_mode:
@@ -493,6 +499,7 @@ class Panel(Shell):
             self.elapsed_label.setText(elapsed)
 
     def power(self):
+        if game_start.cancel(self):return
         if self.child_control.active:
             self.child_control.stop()
             return
@@ -638,7 +645,9 @@ class Panel(Shell):
         if self.config_write_blocked or getattr(getattr(self,'suite',None),'temporary_plan',False):return
         cfg=dict(self.worker.cfg,**self.suite.plans.preferences(),theme=self.theme_selector.currentData(),
                  language=self.language_selector.currentData(),check_updates=self.auto_update.isChecked(),
-                 background_mute=self.suite.audio.silent.isChecked(),child_mode=self.child_mode,
+                 background_mute=self.suite.audio.silent.isChecked(),child_mode=managed_session.persisted_child_mode(self),
+                 launch_on_open=self.launch_on_open.isChecked(),auto_start_game=self.auto_start_game.isChecked(),
+                 auto_resize_game=self.auto_resize_game.isChecked(),
                  close_launcher_after_start=self.close_launcher_after_start.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
                  server_profile=asdict(self.server_profile),
@@ -706,6 +715,7 @@ class Panel(Shell):
             self.hotel_locked=[]
             text='希尔伯特旅馆已停止 · 点击运行任务可再次接手'
         else:
+            if game_start.defer(self,self.toggle_hotel):return
             self.worker.cancel_setup()
             self.worker.ledger=self.suite.ledger if self.suite.launching else None
             self._hotel_mode=self.combat_mode.currentData()
@@ -729,6 +739,7 @@ class Panel(Shell):
         self.note(text)
 
     def toggle(self):
+        if game_start.cancel(self):return
         if self.child_mode:return self.child_control.start('trigger')
         if getattr(self.worker,'inventory_scanning',False):
             self.worker.cancel_setup()
@@ -744,6 +755,7 @@ class Panel(Shell):
         if self.brewing:
             self.coffee.stop.set()
             return
+        if not self.running and game_start.defer(self,self.toggle):return
         self.running=not self.running
         self.sync()
         self.set_status("已启动 · 等待游戏画面" if self.running else "已暂停  ·  不发送按键")
@@ -768,6 +780,7 @@ class Panel(Shell):
         return ''
 
     def start_daily(self):
+        if self._game_boot:return
         if self.invalid_server:
             self.entry_note(self.config_warning)
             return
@@ -958,7 +971,8 @@ class Panel(Shell):
 
     def shared_controls(self):
         items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_quick_finish,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
-        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
+        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values(),
+                self.launch_on_open,self.auto_start_game,self.auto_resize_game]
 
     def toggle_coffee(self,*,vine=None):
         if not self.brewing and self.suite.unresolved('vine' if vine else 'coffee'):return
@@ -969,6 +983,7 @@ class Panel(Shell):
             self.coffee.stop.set()
             return
         if self.running:self.toggle()
+        if not (vine and vine.advice) and game_start.defer(self,lambda:self.toggle_coffee(vine=vine)):return
         self.worker.cancel_setup()
         self.brewing=True
         self.vine_active=bool(vine)
@@ -1139,6 +1154,12 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
+        game_start.cancel(self,closing=True)
+        if self.window_guard:
+            from screen import Capture
+            self.window_guard.enabled=False
+            if Capture.window_guard is self.window_guard:Capture.window_guard=None
+            self.window_guard=None
         self.timer.stop()
         self.window_monitor.stop()
         self.suite.ready=False
@@ -1215,6 +1236,8 @@ def run_managed(app,win,request):
     # A manager run owns exactly one dispatch. No launcher setup, scheduled
     # jobs or update dialogs may hold the process open after the task ends.
     win.managed_task=True
+    if managed_session.run_managed(win,request):
+        command_log('已在管家子会话内，直接执行本次任务')
     order=win.suite.j.order if request.task=='queue' else [request.task]
     background=win.buttons['background'].isChecked()
     command_log(f'{VERSION} · 配置 {win.cfgpath} · {" → ".join(order)} · 后台{"开启" if background else "关闭"}')
@@ -1249,7 +1272,7 @@ def run_managed(app,win,request):
     def check_result():
         nonlocal code
         suite=win.suite
-        if suite.running or win.child_control.active:return
+        if suite.running or win.child_control.active or getattr(win,'_game_boot',None):return
         timer.stop()
         if suite.command_result=='' and not (suite.j.pending or suite.j.active or suite.j.blocked or suite.j.accounts.pending):
             if request.close_game and not win.daily.close_assistant:
@@ -1282,7 +1305,7 @@ def run_managed(app,win,request):
 
     def start():
         command_log('启动 '+request.task+' · 预算 '+str(request.budget))
-        if request.resolution:command_log('管家分辨率提示 '+request.resolution+' · 按游戏实际窗口识别')
+        if request.resolution:command_log('管家指定窗口尺寸 '+request.resolution+' · 按助手的 16:9 窗口设置处理')
         try:
             handle=None if win.child_mode else locate()
             if handle and w.IsIconic(handle):
@@ -1372,6 +1395,7 @@ if __name__=='__main__':
             lock.unlock()
             sys.exit(0)
     win=Panel()
+    if '--test' not in sys.argv:game_start.install(win)
     if request and request.exit:
         try:sys.exit(run_managed(app,win,request))
         finally:lock.unlock()
@@ -1409,12 +1433,19 @@ if __name__=='__main__':
                 if win.close_launcher_after_start.isChecked() and win.worker.thread.is_alive():
                     close_startup_launcher()
             QTimer.singleShot(2000,finish_startup)
-        if PACKAGED and not request and os.environ.pop('OKSP_OPEN_UPDATES','')=='1':
+        view,tag,method=take_launcher_request(PACKAGED,request)
+        if view=='profiles':
+            win.switchTo(win.pages['sessions'])
+        elif view=='version':
+            win.switchTo(win.pages['about'])
+            QTimer.singleShot(0,lambda:win.updates.launcher_version(tag))
+        elif view=='updates':
             win.switchTo(win.pages['about'])
             QTimer.singleShot(0,win.updates.manage_versions)
         else:
             launcher_ui.choose_launcher(win,first=True)
-            QTimer.singleShot(1600,win.updates.startup)
+            if not request and win.launch_on_open.isChecked():QTimer.singleShot(0,lambda:game_start.defer(win))
+            QTimer.singleShot(1600,lambda:win.updates.startup(method))
     if '--test' in sys.argv:
         def finish():
             print(win.status.text(),win.worker.thread.is_alive(),win.size())
@@ -1446,6 +1477,7 @@ if __name__=='__main__':
             break
         RUNTIME=LOGS
         win=Panel(name)
+        if '--test' not in sys.argv:game_start.install(win)
         win.show()
         win.switchTo(win.pages['settings' if reload_profile else 'sessions'])
     lock.unlock()

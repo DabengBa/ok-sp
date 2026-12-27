@@ -549,6 +549,9 @@ class Suite:
                 self.show_plan('多账号轮换请在独立桌面内运行')
                 return False
             return self.p.child_control.start('command' if cli else 'queue')
+        if rotation is None:
+            from game_start import before_queue
+            if before_queue(self,cli,spend):return True
         self.cli=cli
         single=cli.task if cli is not None and cli.task!='queue' else None
         no_shop=getattr(cli,'no_shop',False)
@@ -629,7 +632,8 @@ class Suite:
     def unresolved(self,task):
         if self.handoff:return True
         if self.running:return False
-        if self.j.active!=task and not self.j.accounts.pending and not self.j.blocked:return False
+        if (self.j.active!=task and task not in self.j.pending
+                and not self.j.accounts.pending and not self.j.blocked):return False
         if self.j.blocked:
             reason='计划记录异常，请检查 runtime/automation/queue.json'
         elif self.j.accounts.pending:

@@ -389,6 +389,7 @@ def read_only(h):
 
 class Capture:
     preferred='WGC'
+    window_guard=None
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
     def __init__(self, validator=None, health=None, sticky_fallback=False):
@@ -426,6 +427,10 @@ class Capture:
         if not valid(h):
             raise RuntimeError("未找到可见的白银之城窗口")
         _, _, width, height = w.GetClientRect(h)
+        guard=type(self).window_guard
+        if not self.validator and guard and guard(h,width,height):
+            self.close()
+            raise StaleFrame('正在调整游戏窗口，等待新画面')
         sig = h, width, height, win32process.GetWindowThreadProcessId(h)[1]
         preference=self.preferred if not self.validator else 'WGC'
         self.health.target(h,width,height,preference)

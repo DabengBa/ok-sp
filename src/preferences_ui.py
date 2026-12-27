@@ -167,12 +167,18 @@ def build_settings(p,cfg):
     from launcher_ui import choose_launcher,show_path
     box=section('游戏启动器')
     p.entry_browse=control(Icon.FOLDER,'设置位置',lambda:choose_launcher(p))
-    field(box,'白银之城官方启动器','每日任务使用此路径启动游戏。',p.entry_browse)
+    field(box,'白银之城官方启动器','选择与当前区服匹配的官方启动器。',p.entry_browse)
     p.entry_path=label('',13,ink='dim',wrap=True)
     p.entry_path.setContentsMargins(16,0,16,12)
     p.entry_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
     p.entry_path.setAttribute(Qt.WA_TransparentForMouseEvents,False)
     box.addWidget(p.entry_path)
+    field(box,'随助手启动游戏','打开助手时启动游戏，停在游戏窗口，不代点登录或奖励。子会话随任务启动。',
+          saved('launch_on_open','随助手启动游戏'))
+    field(box,'任务开始时自动启动游戏','适用于咖啡、红藤、旅馆和触发任务。每日任务沿用自己的启动选项。',
+          saved('auto_start_game','任务开始时自动启动游戏'))
+    field(box,'自动调整游戏窗口为 16:9','只调整窗口模式的游戏客户区。管家指定的 16:9 尺寸优先，不改变桌面分辨率。',
+          saved('auto_resize_game','自动调整游戏窗口为 16:9'))
     show_path(p)
     p.entry_path.setText(i18n.translate_event(p.entry_path.text()))
     from server_ui import edit_profile,summary
