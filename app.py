@@ -395,6 +395,7 @@ class Panel(Shell):
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
         cfg['hotel_budget']=self.hotel_budget.value()
+        cfg['hotel_single_room_runs']=self.hotel_single_room_runs.value()
         cfg['hotel_drops']=self.hotel_drops.currentData() or ''
         for name,select in self.hotel_choices.items():
             cfg[name]=select.currentData()
@@ -435,6 +436,10 @@ class Panel(Shell):
         self.buttons['hotel_grapple'].setEnabled(claim_enabled)
         self.buttons['hotel_claim'].setEnabled(claim_enabled)
         self.buttons['hotel_return'].setEnabled(claim_enabled)
+        self.buttons['hotel_single_room'].setEnabled(claim_enabled)
+        self.hotel_single_room_runs.setEnabled(claim_enabled and cfg['hotel_single_room'])
+        if hasattr(self,'hotel_single_room_runs_row'):
+            self.hotel_single_room_runs_row.setVisible(cfg['hotel_single_room'])
         self.hotel_budget.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.hotel_drops.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.buttons['hotel_double'].setEnabled(claim_enabled and cfg['hotel_claim'] and cfg['hotel_budget']>=120)
@@ -453,7 +458,7 @@ class Panel(Shell):
             if cfg['hotel_start'] and cfg['hotel_route']:
                 hint=' · '.join(box.currentText() for box in self.hotel_choices.values())+'。'
                 hint+=f"住宿激励最多消耗 {cfg['hotel_budget']} 点。" if cfg['hotel_claim'] else '不领取体力宝箱。'
-                hint+='通关后自动退房并返回大世界。' if cfg['hotel_return'] else '通关后手动退房。'
+                hint+=f"单间速刷 {cfg['hotel_single_room_runs']} 轮。" if cfg['hotel_single_room'] else ('通关后自动退房并返回大世界。' if cfg['hotel_return'] else '通关后手动退房。')
             self.goal.setText('希尔伯特旅馆 · '+hint)
         else:
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else '可点击「仅识别一次」核对游戏画面。')
@@ -789,7 +794,7 @@ class Panel(Shell):
 
     def shared_controls(self):
         items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_quick_finish,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
-        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
+        return [*items,self.hotel_budget,self.hotel_single_room_runs,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
         if not self.brewing and self.suite.unresolved('vine' if vine else 'coffee'):return

@@ -18,6 +18,7 @@ DEFAULTS=dict(background=True, talk=True, skip=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_grapple=False, hotel_return=True, hotel_click_ms=100,
               hotel_level='', hotel_difficulty=0, hotel_team=0,
               hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
+              hotel_single_room=False, hotel_single_room_runs=1,
               cursor_sync=True)
 
 
@@ -619,7 +620,11 @@ def confined_camera(h,width,height):
 def hotel_pause(move,seen,cfg):
     if move!='menu' or not all(cfg.get(k) for k in ('hotel','hotel_start','hotel_route')):return False
     from hotel_resume import PAUSE_LABEL
-    return seen.action==move and seen.label==PAUSE_LABEL
+    from hotel_farm import FARM_PAUSE_LABEL
+    return seen.action==move and (
+        seen.label==PAUSE_LABEL or
+        bool(cfg.get('hotel_single_room') and seen.label==FARM_PAUSE_LABEL)
+    )
 
 def captured_center(h,width,height):
     return (confined_camera(h,width,height) and

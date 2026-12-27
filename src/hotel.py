@@ -8,6 +8,7 @@ from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent,match as match
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,StayRetry,header,TIERS
 from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
+from hotel_farm import SingleRoomFarm
 
 with np.load(ASSETS / 'hotel_hud.npz',allow_pickle=False) as data:
     T={k:data[k] for k in data}
@@ -680,6 +681,7 @@ class Hotel:
         self.entry=Entry()
         self.checkout=checkout or Checkout()
         self.recovery=self.checkout.recovery
+        self.farm=SingleRoomFarm()
         self.start_at=-100.
         self.start_attempts=0
         self.stage=''
@@ -761,6 +763,7 @@ class Hotel:
         self.checkout.align_origin=None
         self.checkout.still_turns=0
         self.chest.interrupt()
+        self.farm.interrupt()
         self.entry.interrupt()
         self.stage=''
         self.hits=self.start_hits=self.result_hits=0
@@ -814,7 +817,7 @@ class Hotel:
             return Seen(PREFIX+'需要至少 1280 × 720 的游戏窗口')
         # Keep the first navigation observation until its matching frame.
         navigating=(not battle and not self.recovery.phase and
-                    (self.stage in ('doors','shop_exit') or
+                    (bool(self.farm.phase) or self.stage in ('doors','shop_exit') or
                      (not self.stage and self.entry.target and self.entry.target[0] in ENTRY)))
         if now-self.last_frame>(NAV_RECHECK_MAX if navigating else 1.25):
             self.interrupt(slow_frame=True)
@@ -822,6 +825,25 @@ class Hotel:
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
         if battle:
             self.phone.pending=self.phone.target=None
+        if self.farm.phase:
+            if self.farm.phase=='retry':
+                stage=room_objective(g,v,img) if cfg.get('hotel_start') else room(g)
+                if not stage:
+                    title=selecting(v,img)
+                    if title:stage=CARD_TITLES[title]
+                if battle or stage in ('cards','gift','souvenir','approach','start','lobby'):
+                    self.farm.reset_for_next_run()
+                    self.route=Route()
+                    self.path=Approach()
+                    self.started=False
+                    self.start_attempts=self.start_hits=0
+                    self.session_seen=True
+                    self.stage=stage if not battle else ''
+                else:
+                    return self.farm.observe(v,img,now)
+            else:
+                if battle:return self.farm.stop('速刷退出期间出现战斗，请手动核对进度')
+                return self.farm.observe(v,img,now)
         if self.recovery.phase:
             if battle:return self.recovery.stop('恢复期间出现战斗，请手动核对进度')
             stage=room_objective(g,v,img)
@@ -906,7 +928,7 @@ class Hotel:
             # room HUD in the lobby state. Let the bounded chest state machine
             # verify the page instead of leaving both door and chest idle.
             chest_stage='doors' if stage=='lobby' else stage
-            chest=self.chest.observe(v,img,g,chest_stage,cfg,now)
+            chest=None if cfg.get('hotel_single_room') else self.chest.observe(v,img,g,chest_stage,cfg,now)
             if chest:
                 # Losing the reward marker after combat must not bypass the
                 # door watchdog. Never save on a bill, a final room or a debit.
@@ -975,6 +997,10 @@ class Hotel:
                 start=self.entry.observe(img,v,now,g,cfg)
                 if start:return start
             if cfg.get('hotel_route') and cfg.get('hotel_start') and cfg.get('hotel'):
+                if cfg.get('hotel_single_room') and stage=='doors' and not timed_battle(g):
+                    self.route.interrupt()
+                    self.path=Approach()
+                    return self.farm.begin(cfg.get('hotel_single_room_runs',1),now)
                 if stage=='event':
                     self.route.interrupt()
                     return self.phone.approach(img,g,v,now,score(g,'key'),background=self.route.background)
@@ -1133,6 +1159,11 @@ class Hotel:
         return Seen(label+' · 普攻','attack')
 
     def record(self,seen,now):
+        if self.farm.phase or (seen.action=='menu' and self.farm.last and self.farm.last[0]=='esc'):
+            self.farm.record(now)
+            self.route.interrupt()
+            self.last_frame=now
+            return
         if seen.label==PAUSE_LABEL or self.recovery.phase:
             self.recovery.record(now)
             self.route.interrupt()

@@ -18,8 +18,8 @@ from daily_vision import GROUPS, TIER
 # Do not serialize worker.cfg. It also contains machine-specific preferences.
 SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat '
           'daily_coffee daily_food vine_enter vine_retry vine_claim cafe_claim cafe_quick_finish').split()
-BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_claim hotel_double'.split()
-NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds'.split()
+BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_single_room hotel_claim hotel_double'.split()
+NUMBERS='delay hotel_delay hotel_budget hotel_single_room_runs cafe_reserve vine_rounds'.split()
 COMBOS='combat_mode hotel_drops cafe_mode vine_mode vine_strategy'.split()
 TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
 # A schedule also captures the claim switches. Never include those in startup preferences.
@@ -253,7 +253,7 @@ class PlanTools:
         settings(data['cycles'])
         values=migrate_coffee(data['widgets'])
         if isinstance(values,dict):
-            values={'combat_mode':'simple','hotel_grapple':False,'cafe_quick_finish':False,**values}
+            values={'combat_mode':'simple','hotel_grapple':False,'hotel_single_room':False,'hotel_single_room_runs':1,'cafe_quick_finish':False,**values}
         if values is not data['widgets']:data=dict(data,widgets=values)
         if not isinstance(values,dict) or values.keys()!=self.widgets().keys():raise ValueError('任务设置不完整')
         self.set_widgets(values)

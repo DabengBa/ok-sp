@@ -606,7 +606,7 @@ class Worker(QObject):
                             except RuntimeError as exc:
                                 self.halt_hotel_bill(exc,version)
                                 continue
-                        stop_hotel=hotel.reward_page or hotel.entry.halted or hotel.checkout.halted or hotel.recovery.halted
+                        stop_hotel=hotel.reward_page or hotel.entry.halted or hotel.checkout.halted or hotel.recovery.halted or hotel.farm.halted
                         if (hotel.manual_finish or stop_hotel) and self.live and version==self.version and not probe:
                             attack.end_battle()
                             self.live=False
@@ -818,8 +818,9 @@ class Worker(QObject):
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
+                        farm_action=bool(hotel.farm.phase or (seen.action=='menu' and hotel.farm.last and hotel.farm.last[0]=='esc'))
                         recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
-                        limit=battle_limit if battle else .8 if recovering else HOTEL_ACTION_TTL
+                        limit=battle_limit if battle else (2.0 if farm_action else .8 if recovering else HOTEL_ACTION_TTL)
                         fresh=bool(card_move) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if seen.action and not fresh:
@@ -852,7 +853,16 @@ class Worker(QObject):
                         cfg=dict(cfg,hotel_diagonal=hotel.route.pending=='leaf_diagonal',
                                  hotel_cross=hotel.route.pending in ('leaf_walk','cross'))
                     stay=None
-                    if hotel_on and move=='click' and hotel.recovery.phase:
+                    if hotel_on and move=='click' and hotel.farm.phase:
+                        def refresh_farm():
+                            if not allowed() or CLOCK()>=hotel.farm.deadline:return False
+                            img=cam.grab(h)
+                            return (Viewport.detect(img)==layout and
+                                    hotel.farm.still_valid(vision,task_frame(layout.frame(img))))
+                        if bg and cfg.get('cursor_sync',True):
+                            cfg=dict(cfg,refresh=refresh_farm,card_retry=True)
+                        elif not refresh_farm():continue
+                    elif hotel_on and move=='click' and hotel.recovery.phase:
                         if hotel.recovery.last and hotel.recovery.last[0]=='renew':
                             stay=hotel.recovery.retry
                         def refresh_recovery():
