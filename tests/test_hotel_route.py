@@ -116,11 +116,46 @@ class TestRoute(unittest.TestCase):
         g=draw('recast','recast_hint')
         g[646:670,1066:1106]=220
         put(g,'recast_ok')
-        self.assertFalse(self.action(g,'cards'))
+        self.assertFalse(self.action(g,'recast'))
         put(g,'recast_arrow')
         self.assertFalse(self.action(g,'shop'))
-        self.assertEqual(self.action(g,'cards'),[('click',(2292,1320))])
-        self.assertFalse(self.action(g,'cards'))
+        self.assertEqual(self.action(g,'recast'),[('click',(2290,1318))])
+        self.assertFalse(self.action(g,'recast'))
+
+    def test_recast_classified_and_reset_across_rooms(self):
+        from hotel import CARD_TITLES, room, selecting
+        g=draw('recast','recast_hint','recast_arrow')
+        g[646:670,1066:1106]=220
+        put(g,'recast_ok')
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        stage=room(g)
+        self.assertEqual(stage,'recast')
+        reader=Mock()
+        reader.words.return_value=[('催化剂重塑',80,40)]
+        self.assertEqual(CARD_TITLES[selecting(reader,img)],'recast')
+        self.assertEqual(self.action(g,stage),[('click',(2290,1318))])
+        self.assertFalse(self.action(g,stage))
+        self.route.observe(img,g,'doors',self.clock+.2)
+        self.assertEqual(self.action(g,stage),[('click',(2290,1318))])
+
+    def test_recast_ocr_override_and_shifted_confirm_button(self):
+        from hotel import room_objective
+        from hotel_route import recast_confirm_point
+        g=draw('recast','recast_arrow')
+        # Shift recast_ok up by 6px (outside the default +-4px match ROI).
+        g[640:664,1066:1106]=220
+        put(g,'recast_ok',0,-6)
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        reader=Mock()
+        reader.words.return_value=[('催化剂重塑',114,43)]
+        with patch('hotel.room',return_value='cards'):
+            self.assertEqual(room_objective(g,reader,img),'recast')
+        self.assertEqual(recast_confirm_point(g),(1145,653))
+        self.assertEqual(self.action(g,'recast'),[('click',(2290,1306))])
+        # Dimmed button must not click.
+        g_dim=g.copy()
+        g_dim[640:664,1066:1106]=100
+        self.assertIsNone(recast_confirm_point(g_dim))
 
     def test_background_hotel_setup_and_room_actions(self):
         from worker import Worker
@@ -183,8 +218,8 @@ class TestRoute(unittest.TestCase):
     def test_recast_wait_also_times_out(self):
         g=draw('recast','recast_hint')
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        self.assertIn('等待重塑结束',self.route.observe(img,g,'cards',0).label)
-        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',3.0).label)
+        self.assertIn('等待重塑结束',self.route.observe(img,g,'recast',0).label)
+        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'recast',3.0).label)
 
     def test_ignored_key_rechecks_then_clicks_card_not_refresh_or_disabled_confirm(self):
         for bg in (False,True):

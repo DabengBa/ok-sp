@@ -4,7 +4,7 @@ from project_paths import ASSETS
 import cv2
 import numpy as np
 from vision import Seen,interaction_badge,interaction_label
-from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent
+from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent,match as match_route
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,StayRetry,header,TIERS
 from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
@@ -12,7 +12,7 @@ from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
 with np.load(ASSETS / 'hotel_hud.npz',allow_pickle=False) as data:
     T={k:data[k] for k in data}
 
-MENU={'result':'退房离店','cards':'催化剂选择','gift':'礼宾卡选择','souvenir':'纪念品选择','shop':'商店','buy':'补给商店',
+MENU={'result':'退房离店','cards':'催化剂选择','recast':'催化剂重塑','gift':'礼宾卡选择','souvenir':'纪念品选择','shop':'商店','buy':'补给商店',
       'shop_exit':'补给商店出口','card_notice':'获得礼宾卡','finish':'已通关，请手动结算',
       'doors':'选择下一个房间','lobby':'等待房间交互','start':'开启战斗','approach':'靠近沙漏',
       'event':'随机事件电话'}
@@ -52,7 +52,7 @@ def score(g,key):
 
 
 # 选择角色 and 选择办理入住的房间 are not card pages.
-CARD_TITLES={'催化剂选择':'cards','礼宾卡选择':'gift','纪念品选择':'souvenir'}
+CARD_TITLES={'催化剂选择':'cards','催化剂重塑':'recast','礼宾卡选择':'gift','纪念品选择':'souvenir'}
 
 
 def selecting(v,img):
@@ -91,6 +91,7 @@ def close_hint(v,img):
 
 def room(g):
     if score(g,'result')>.78 and score(g,'trophies')>.76:return 'result'
+    if g is not None and match_route(g,'recast') and match_route(g,'recast_hint'):return 'recast'
     for k in ('cards','gift','shop'):
         if score(g,k)>.78:
             return k
@@ -120,6 +121,11 @@ def room_objective(g,v,img):
     # A different letter can still correlate with the border of the F template.
     if stage=='start' and interaction_label()!='F':
         return 'start' if interaction_badge(img,v) else 'lobby'
+    if stage=='cards' and v is not None:
+        if selecting(v,img)=='催化剂重塑':return 'recast'
+        if g is not None and match_route(g,'recast') and any(
+                '请选择1个催化剂进行重塑' in t for t,_,_ in v.words(img,500,15,780,70,.70,2.0)):
+            return 'recast'
     if v is None or stage not in ('','lobby','approach'):return stage
     if not stage:
         # Changing tier/rank or bright scenery can spoil the level template.
@@ -884,7 +890,7 @@ class Hotel:
                     self.route.interrupt()
                     return event
             else:self.phone.pending=None
-            if (stage not in ('result','finish','cards','gift','souvenir','shop','card_notice')
+            if (stage not in ('result','finish','cards','recast','gift','souvenir','shop','card_notice')
                     and self.battle_obscured(now)):
                 self.recheck_count=None
                 self.route.interrupt()
@@ -940,7 +946,7 @@ class Hotel:
                 self.session_seen=True
                 self.crossed_until=-100.
                 self.crossed_sample=None
-            if stage in ('cards','gift','souvenir','shop','doors','shop_exit','result','buy'):
+            if stage in ('cards','recast','gift','souvenir','shop','doors','shop_exit','result','buy'):
                 self.started=False
                 self.start_attempts=0
                 self.path=Approach()

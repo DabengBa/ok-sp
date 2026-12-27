@@ -38,19 +38,36 @@ def card_rounds_open(rounds):
     return rounds < CARD_ROUNDS
 
 
-def match(g,key,dx=0,dy=0):
+def match_at(g,key,dx=0,dy=0,pad=4):
     x,y=T['xy_'+key]
     x,y=x+dx,y+dy
     needle=T[key]
     h,w=needle.shape
-    roi=g[y-4:y+h+4,x-4:x+w+4]
+    y0,x0=max(0,y-pad),max(0,x-pad)
+    roi=g[y0:min(g.shape[0],y+h+pad),x0:min(g.shape[1],x+w+pad)]
     _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,needle,cv2.TM_CCOEFF_NORMED))
-    return q>.78 and roi[v:v+h,u:u+w].std()>.6*needle.std()
+    if q>.78 and roi[v:v+h,u:u+w].std()>.6*needle.std():
+        return (int(x0+u),int(y0+v),int(w),int(h))
+    return None
+
+
+def match(g,key,dx=0,dy=0,pad=4):
+    return match_at(g,key,dx,dy,pad) is not None
 
 
 def lit(g,key):
     x,y=T['xy_'+key]
     return match(g,key) and g[y:y+22,x-45:x-7].mean()>186
+
+
+def recast_confirm_point(g):
+    """Locate a lit 确认 button on 催化剂重塑, tolerating small vertical drift."""
+    box=match_at(g,'recast_ok',pad=10)
+    if not box:return None
+    x,y,w,h=box
+    strip=g[y:y+22,max(0,x-45):max(0,x-7)]
+    if not strip.size or strip.mean()<=186:return None
+    return (x+w//2,y+h//2)
 
 
 def card_row(g,stage):
@@ -63,7 +80,6 @@ def same_card_view(previous,current,stage,confirm):
     if stage not in CENTRES or current.shape!=previous.shape:return False
     g=cv2.cvtColor(current,cv2.COLOR_BGR2GRAY)
     if not card_row(g,stage) or lit(g,'ok')!=confirm:return False
-    if stage=='cards' and match(g,'recast_hint'):return False
     # Compare the three titles independently. An unchanged column alone
     # does not prove that a refresh or a new selection page hasn't appeared.
     for x in CENTRES[stage]:
@@ -966,6 +982,7 @@ class Route:
         self.grapple_floors=set()
         self.vendor=False
         self.card=self.card_stage=''
+        self.recast_sent=False
         self.now=0.
         self.waiting=''
         self.wait_since=0.
@@ -1516,12 +1533,23 @@ class Route:
             self.back_steps=0
         if not stage:
             self.in_menu=False
-        if now<self.until:return self.wait('等待界面更新')
-        if stage=='cards' and match(g,'recast') and match(g,'recast_hint'):
+        if stage and stage!='recast':
+            self.recast_sent=False
+        if stage=='recast':
             self.build.interrupt()
-            if self.card!='recast' and match(g,'recast_arrow') and lit(g,'recast_ok'):
-                return self.propose('recast','确认当前催化剂重塑',(1146,660))
+            self.reset_door()
+            self.grapple_side=''
+            self.searching=False
+            self.uncover_anchor=None
+            self.cross_until=self.recover_at=0.
+            self.back_steps=0
+            if now<self.until:return self.wait('等待界面更新')
+            if not self.recast_sent and match(g,'recast_arrow'):
+                confirm=recast_confirm_point(g)
+                if confirm:
+                    return self.propose('recast','确认当前催化剂重塑',confirm)
             return self.wait('等待重塑结束或手动选择催化剂')
+        if now<self.until:return self.wait('等待界面更新')
         if self.in_menu:
             # A lit confirmation also permits takeover after a manual selection.
             if not card_rounds_open(self.card_rounds):
@@ -1589,7 +1617,7 @@ class Route:
             self.build.picked=None
             self.card_action='check_exit' if move=='F' else ''
             self.card_rounds+=1
-        elif name=='recast':self.card='recast'
+        elif name=='recast':self.recast_sent=True
         else:
             self.steps+=1
             self.uncover_anchor=None
