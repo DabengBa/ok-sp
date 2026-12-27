@@ -728,6 +728,10 @@ class Checkout:
                 return any(t==name and abs(x-cx)<36 and abs(y-659)<15 for t,x,y in buttons)
             if button('退出',530) and button('重新挑战',751):
                 return self.confirm('exit','退出结算','click',(530,659))
+            # First-clear difficulty rewards can show an 已获得 popup before 退出/重新挑战.
+            if (any(t=='点击空白区域关闭' for t,_,_ in buttons)
+                    and any(t=='已获得' for t,_,_ in v.words(img,540,100,740,210,.8,2))):
+                return self.confirm('dismiss_first_clear','关闭首通奖励','click',(640,660))
         if self.phase=='return':
             if any(t=='点击空白区域关闭' for t,_,_ in v.words(img,515,632,765,688,.8,2)):
                 return self.confirm('dismiss','关闭通关提示','click',(640,660))

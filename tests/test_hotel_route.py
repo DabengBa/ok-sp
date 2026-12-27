@@ -2304,6 +2304,17 @@ class HotelReturn(unittest.TestCase):
         self.now+=2
         self.confirmed('','')
 
+    def test_first_clear_obtained_popup_dismissed_in_result_phase(self):
+        self.hotel.checkout.phase='result'
+        self.hotel.checkout.deadline=self.now+60
+        self.words[440]=[('点击空白区域关闭',640,660)]
+        self.words[540]=[]
+        self.assertFalse(self.hotel.checkout.observe(self.v,self.img,'',self.now).action)
+        self.words[540]=[('已获得',640,145)]
+        self.assertFalse(self.hotel.checkout.observe(self.v,self.img,'',self.now+1).action)
+        seen=self.hotel.checkout.observe(self.v,self.img,'',self.now+1.5)
+        self.assertEqual((seen.action,seen.point),('click',(1280,1320)))
+
 
 class HotelBattleHold(unittest.TestCase):
     """A live hotel fight must keep holding attack even when count/HP OCR fails."""
