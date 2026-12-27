@@ -23,6 +23,12 @@ def three_stems(img,x,y):
             and bars.sum()<=63)
 
 
+def has_three_stems(img,x,y):
+    # At 1080p the III stems sit 2-4 px right of the 1440p anchor.
+    # Scan forward only so the right edge of '度' cannot join II.
+    return any(three_stems(img,x+dx,y) for dx in range(6))
+
+
 def one_stem(img,x,y):
     if not isinstance(img,np.ndarray):return False
     bars=img[y:y+10,x:x+16].mean(axis=2)>145
@@ -40,7 +46,7 @@ def room_context(v,img):
     for tier in TIERS:
         if not any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','')):continue
         start=158+15*(len(tier)-6)
-        if three_stems(img,start,166):
+        if has_three_stems(img,start,166):
             return tier,3
     found=[(tier,i) for tier in TIERS for i in range(1,len(ROMAN))
            if tier+'难度'+ROMAN[i] in rows]
@@ -78,7 +84,7 @@ def pause_choice(v,img,floor,expected=None):
             return
         if contexts:
             tier,rank=contexts[0]
-            if rank in (1,2) and three_stems(img,165+16*(len(tier)-6),218):
+            if rank in (1,2) and has_three_stems(img,165+16*(len(tier)-6),218):
                 contexts=[(tier,3)]
             if expected and expected!=contexts[0]:
                 detail_log.snapshot('暂停页.难度与预期不符',scale=scale,
@@ -107,7 +113,7 @@ def pause_choice(v,img,floor,expected=None):
                     header=names(v,img,(18,25,337,250),1.5)
                 if (extra_strokes!={tier} or missing-{tier} or rank!=3
                         or tier+'难度III' not in header
-                        or not three_stems(img,165+16*(len(tier)-6),218)):
+                        or not has_three_stems(img,165+16*(len(tier)-6),218)):
                     detail_log.snapshot('暂停页.难度回退不符',expected=expected,
                                         missing=sorted(missing),extra=sorted(extra_strokes),
                                         header=header[:8])

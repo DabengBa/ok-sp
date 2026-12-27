@@ -75,6 +75,24 @@ class RecoveryTests(unittest.TestCase):
         self.img[166:176,161:169]=220
         self.assertEqual(room_context(self.v,self.img)[1],2)
 
+    def test_room_and_pause_iii_accept_1080p_right_shifted_stems(self):
+        from hotel_resume import room_context
+        # Real 1080p HUD stems sit at x=163, 167-168, 172-173 (+3 px vs 1440p).
+        self.v.words.side_effect=None
+        self.v.words.return_value=[('辉煌岁月层级难度II',110,171)]
+        self.img[166:176,[163,167,168]]=220
+        self.assertEqual(room_context(self.v,self.img)[1],2)
+        self.img[166:176,[172,173]]=220
+        self.assertEqual(room_context(self.v,self.img)[1],3)
+        # Real 1080p pause stems sit at x=169-170, 174-175, 179 (+2.5..3 px vs 1440p).
+        # '度' right edge at x=159 must not fake a third stem for II.
+        self.pause[-1]=('辉煌岁月层级难度II',112,223)
+        self.v.words.side_effect=lambda img,x,*_: {18:self.pause,27:[self.pause[-1]]}.get(x,self.options)
+        self.img[218:228,[159,169,170,174,175]]=210
+        self.assertIsNone(pause_choice(self.v,self.img,2,('辉煌岁月层级',3)))
+        self.img[218:228,179]=210
+        self.assertEqual(pause_choice(self.v,self.img,2,('辉煌岁月层级',3)),(('辉煌岁月层级',3),(127,597)))
+
     def setUp(self):
         self.v=Mock()
         self.context=('辉煌岁月层级',4)
