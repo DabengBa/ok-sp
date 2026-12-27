@@ -570,7 +570,7 @@ class Worker(QObject):
                                 or (not setup.history and (at_desk(small,vision)
                                     or (((hotel_score(sg,'progress')>=.78 and hotel_score(sg,'exit')>=.78)
                                          or (hotel_score(sg,'exit')>.90 and hotel_score(sg,'doors')>.45)
-                                         or (hotel_score(sg,'doors')>=.50 and hotel_score(sg,'progress')>=.55
+                                         or (hotel_score(sg,'doors')>=.50 and hotel_score(sg,'progress')>=.45
                                              and hotel_score(sg,'level')>=.55))
                                         and room_objective(sg,vision,small))
                                     or selecting(vision,small)
