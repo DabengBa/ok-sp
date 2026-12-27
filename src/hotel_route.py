@@ -58,12 +58,21 @@ def card_row(g,stage):
     return all(match(g,key) for key in keys)
 
 
+def is_recast(g,reader=None,img=None):
+    """Detect 催化剂重塑 even if the center hint glyph drifts slightly."""
+    if not match(g,'recast'):return False
+    if match(g,'recast_hint') or match(g,'recast_arrow'):return True
+    if reader is not None and img is not None:
+        return any('催化剂进行重塑' in t for t,_,_ in reader.words(img,500,15,790,70,.75,1.5))
+    return False
+
+
 def same_card_view(previous,current,stage,confirm):
     """Recheck a decision after OCR or waiting for the desktop pointer."""
     if stage not in CENTRES or current.shape!=previous.shape:return False
     g=cv2.cvtColor(current,cv2.COLOR_BGR2GRAY)
     if not card_row(g,stage) or lit(g,'ok')!=confirm:return False
-    if stage=='cards' and match(g,'recast_hint'):return False
+    if stage=='cards' and is_recast(g):return False
     # Compare the three titles independently. An unchanged column alone
     # does not prove that a refresh or a new selection page hasn't appeared.
     for x in CENTRES[stage]:
@@ -1605,7 +1614,7 @@ class Route:
         if not stage:
             self.in_menu=False
         if now<self.until:return self.wait('等待界面更新')
-        if stage=='cards' and match(g,'recast') and match(g,'recast_hint'):
+        if stage=='cards' and is_recast(g,reader,img):
             self.build.interrupt()
             if self.card!='recast' and match(g,'recast_arrow') and lit(g,'recast_ok'):
                 return self.propose('recast','确认当前催化剂重塑',(1146,660))

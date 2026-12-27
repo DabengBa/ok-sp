@@ -122,6 +122,13 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(self.action(g,'cards'),[('click',(2292,1320))])
         self.assertFalse(self.action(g,'cards'))
 
+    def test_recast_handles_font_drifted_hint_with_arrow(self):
+        g=draw('recast','recast_arrow')
+        g[646:670,1066:1106]=220
+        put(g,'recast_ok')
+        self.assertEqual(self.action(g,'cards'),[('click',(2292,1320))])
+        self.assertFalse(self.action(g,'cards'))
+
     def test_background_hotel_setup_and_room_actions(self):
         from worker import Worker
         from simple_combat import Step
