@@ -1306,6 +1306,9 @@ class Route:
             self.door_hint=None
             if self.uncover_steps>=UNCOVER_LIMIT:
                 return self.wait('战斗门仍被遮挡，等待门标露出')
+            # A verified door pair is already on screen; keep DoorRecovery out
+            # of the short blind-search timeout while strafing to uncover it.
+            self.observed_marker=True
             return self.propose('uncover','侧移复核遮挡的战斗门',raw[1:],'left')
         if raw and not target:
             self.cross_until=0.

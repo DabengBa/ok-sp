@@ -894,9 +894,12 @@ class HotelRecovery(unittest.TestCase):
                 self.assertFalse(r.observe(self.img,g,'doors',i).action)
                 step=r.observe(self.img,g,'doors',i+.2)
                 if i<UNCOVER_LIMIT:
+                    self.assertTrue(r.observed_marker)
                     self.assertEqual(step.action,'left')
                     r.record(step.action,i+.2)
-                else:self.assertFalse(step.action)
+                else:
+                    self.assertFalse(r.observed_marker)
+                    self.assertFalse(step.action)
         self.assertEqual(r.steps,UNCOVER_LIMIT)
 
     def test_uncover_does_not_follow_stale_or_unrelated_event(self):
