@@ -552,7 +552,7 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         from about_ui import notes_by_version
         local=notes_by_version(Path(__file__).resolve().parents[1]/'CHANGELOG.md')
         i18n.set_language('en_US')
-        for version in ('v0.2.28','v0.2.27'):
+        for version in ('v0.2.29','v0.2.28','v0.2.27'):
             bullets=local[version]
             self.assertTrue(bullets)
             plain=['- '+b for b in bullets]

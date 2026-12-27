@@ -11,7 +11,7 @@ hide:
 
 # OK-SP · 白银之城助手
 
-Windows x64 · Silver Palace · v0.2.28
+Windows x64 · Silver Palace · v0.2.29
 
 [简体中文指南](zh-CN/index.md){ .md-button .md-button--primary }
 [English guide](en/index.md){ .md-button }

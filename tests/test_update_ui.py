@@ -299,6 +299,62 @@ class UpdatesTest(unittest.TestCase):
         self.assertIn("最新", self.panel.update_status.text())
         self.assertIsNone(self.u.offered)
 
+    def test_progress_dialog_tracks_bytes_speed_verification_and_cancel(self):
+        started = threading.Event()
+        finished = threading.Event()
+        def download(version, timeout, cancel, source, *, progress):
+            progress.begin(20_000_000)
+            progress.received(7_500_000)
+            started.set()
+            cancel.wait(5)
+            finished.set()
+            raise InterruptedError
+        with patch.object(ui.update_sources, 'download', download):
+            self.u.download('v0.2.29', source='github')
+            self.assertTrue(started.wait(2))
+            self.assertTrue(spin(lambda: self.u.speed.text().endswith('/s')))
+            self.assertEqual(self.u.percent.text(), '37%')
+            self.assertEqual(self.u.bar.value(), 37)
+            self.assertEqual(self.u.amount.text(), '7.50 MB / 20.00 MB')
+            self.u.meter.verifying()
+            self.u.refresh_progress()
+            self.assertIn('校验', self.u.label.text())
+            self.assertEqual(self.u.speed.text(), '')
+            self.u.cancel_button.click()
+            self.assertTrue(finished.wait(2))
+        self.assertFalse(self.u.progress_timer.isActive())
+        self.assertIsNone(self.u.meter)
+        self.assertIsNone(self.u.stage)
+        self.closed.assert_not_called()
+
+    def test_unknown_length_and_late_cancelled_update_cannot_affect_next_job(self):
+        def hold(version, timeout, cancel, source, *, progress):
+            cancel.wait(5)
+            raise InterruptedError
+        with patch.object(ui.update_sources, 'download', hold):
+            self.u.download('v0.2.28')
+            previous, old = self.u.job, self.u.meter
+            old.begin(60)
+            old.received(30)
+            self.u.refresh_progress()
+            self.assertEqual(self.u.percent.text(), '50%')
+            self.u.dialog.reject()
+            self.u.download('v0.2.29')
+            old.received(60)
+            self.u.on_downloaded(previous, ('v0.2.28', 'obsolete'), '')
+            self.assertIn('连接', self.u.amount.text())
+            self.assertEqual(self.u.speed.text(), '')
+            self.u.meter.begin()
+            self.u.meter.received(123_000)
+            self.u.refresh_progress()
+            self.assertEqual(self.u.percent.text(), '')
+            self.assertEqual(self.u.bar.maximum(), 0)
+            self.assertEqual(self.u.amount.text(), '已下载 123.00 KB')
+            self.assertIsNone(self.u.stage)
+            self.u.shutdown()
+        self.assertFalse(self.u.progress_timer.isActive())
+        self.assertFalse(self.u.dialog.isVisible())
+
     def test_cancelled_download_keeps_current_version(self):
         started = threading.Event()
 
@@ -324,6 +380,7 @@ class UpdatesTest(unittest.TestCase):
                 patch.object(self.panel, "isActiveWindow", return_value=True):
             self.u.download("v0.2.0")
             self.assertTrue(spin(lambda: self.u.stage is not None))
+            self.assertFalse(self.u.progress_timer.isActive())
             start.assert_not_called()
             self.panel.running = False
             self.assertTrue(spin(lambda: start.called))
@@ -338,6 +395,7 @@ class UpdatesTest(unittest.TestCase):
             self.assertTrue(spin(lambda: self.u.job is None))
         warning.assert_called_once()
         self.assertIn("timed out", self.panel.update_status.text())
+        self.assertFalse(self.u.progress_timer.isActive())
 
 
 if __name__ == "__main__":

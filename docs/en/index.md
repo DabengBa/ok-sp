@@ -2,7 +2,7 @@
 
 OK-SP is a community-maintained Windows assistant for Silver Palace. It reads the game window locally. You can use the assistant in English or Simplified Chinese. On the global client, sign in, complete verification and select a server yourself.
 
-**Use Simplified Chinese in the game for full daily runs, training and minigames.** With the game in English, v0.2.28 recognizes some story controls and intro quest prompts. The development build also recognizes the English menu, some City Roaming tasks, all five Detective’s Gauntlets categories, the Combat Training map and both Case Review detail pages. Combat, rewards and settlement still need end-to-end testing in English.
+**Use Simplified Chinese in the game for full daily runs, training and minigames.** With the game in English, v0.2.29 recognizes some story controls and intro quest prompts. It also recognizes the English menu, some City Roaming tasks, all five Detective’s Gauntlets categories, the Combat Training map and both Case Review detail pages. Combat, rewards and settlement still need end-to-end testing in English.
 
 > **Account risk** · Silver Palace prohibits third-party automation and simulated input. Using these features can lead to restrictions or a ban. Follow the game rules and avoid automated play.
 
@@ -42,7 +42,7 @@ Open **Scheduled Tasks**, add tasks in the desired order and select **Save Plan*
 
 In the new version, the first task determines whether to launch the game. If **Daily Tasks** comes first, enable **Launch & Enter Game** in that task. If you start with Coffee, Crimson Vine or Hilbert Hotel, use **Settings → Game Launcher → Launch the game when a task starts**. Confirm the official launcher path first.
 
-Disabling the schedule keeps unfinished tasks in the queue. If OK-Manager reports an unfinished run, open the same installation of OK-SP and scroll down to **Scheduled Tasks → Run & Recovery**. Check pending charges in **Resources & Ledger** before you resume or skip a task. The development build adds a shortcut at the top of the page.
+Disabling the schedule keeps unfinished tasks in the queue. If OK-Manager reports an unfinished run, open the same installation of OK-SP and scroll down to **Scheduled Tasks → Run & Recovery**. Check pending charges in **Resources & Ledger** before you resume or skip a task. From v0.2.29, you can jump to these sections from the top of the page.
 
 - **Skip coffee rewards on handoff** and **Skip Crimson Vine defeat rewards** are off by default. The queue pauses to preserve those rewards. If you enable either option, the current task must have no reward budget and no Leisure spent. Coffee requires an immediate handoff after the final round. A pause, cooldown or restart keeps the coffee reward for manual review. Crimson Vine requires a confirmed loss from this attempt. Both options require a next task. Skipped rewards are lost permanently.
 - **Auto-Retry on Loss** and **Claim Rewards** in Crimson Vine work independently. To keep the reward after the first defeat, turn both off and leave the handoff option off. In-game shop purchases use separate clues, outside the reward budget.

@@ -11,6 +11,13 @@ from tests.test_leisure_hud import frame, reader
 
 
 class BalanceOverflow(unittest.TestCase):
+    def test_full_and_over_cap_on_both_coffee_and_vine_views(self):
+        for menu, img in ((True, frame()), (False, frame((1084,28),(1126,24),(1227,32)))):
+            for value in (300, 320):
+                for read in (affairs.balance, vine.balance):
+                    with self.subTest(menu=menu, value=value):
+                        self.assertEqual(read(reader_overflow(value), img, menu), value)
+
     def test_pr37_menu_reward_and_missing_markers_share_the_same_balance(self):
         # The original example from #37 must also work beyond the menu.
         for menu, img in ((True,frame()), (False,frame((1084,28),(1126,24),(1227,32))),

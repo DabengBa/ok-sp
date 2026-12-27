@@ -113,16 +113,18 @@ def opener(mode,address):
 
 def _adapter(original):
     def scoped_open(url,timeout,headers=None):
-        transport=_session.get()
+        transport,wrap=_session.get() or (None,None)
         if transport is None or not _github(url):
-            return original(url,timeout,headers) if headers is not None else original(url,timeout)
-        req=request.Request(url,headers={'User-Agent':pu._user_agent(),**(headers or {})})
-        try:
-            return transport.open(req,timeout=timeout)
-        except HTTPError:
-            raise
-        except (OSError,ValueError):
-            raise OSError('GitHub 更新连接失败，请检查更新代理设置。') from None
+            response=original(url,timeout,headers) if headers is not None else original(url,timeout)
+        else:
+            req=request.Request(url,headers={'User-Agent':pu._user_agent(),**(headers or {})})
+            try:
+                response=transport.open(req,timeout=timeout)
+            except HTTPError:
+                raise
+            except (OSError,ValueError):
+                raise OSError('GitHub 更新连接失败，请检查更新代理设置。') from None
+        return wrap(response) if wrap else response
     return scoped_open
 
 
@@ -132,26 +134,27 @@ _prior=None
 
 
 @contextmanager
-def github_requests():
+def github_requests(*,github=True,wrap=None):
     """Scope both the planner and the streamed ZIP to this update thread.
 
     PyAppify 1.0.29 routes GitHub release metadata, manifests and payloads
     through package_update._open. Its automatic source planner uses the same
-    function. Other threads, and MirrorChyan calls, retain their own behavior.
+    function. A job may observe its own streams even with the default opener.
+    Explicit Mirror downloads never load the GitHub transport configuration.
     """
     global _users,_active,_prior
-    mode,address=load()
-    if mode=='default':
+    mode,address=load() if github else DEFAULT
+    if mode=='default' and wrap is None:
         yield
         return
-    transport=opener(mode,address)
+    transport=None if mode=='default' else opener(mode,address)
     with _lock:
         if not _users:
             _prior=pu._open
             _active=_adapter(_prior)
             pu._open=_active
         _users+=1
-    token=_session.set(transport)
+    token=_session.set((transport,wrap))
     try:
         yield
     finally:

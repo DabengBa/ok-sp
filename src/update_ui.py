@@ -5,7 +5,6 @@ CD-KEY, otherwise from GitHub Releases. The download runs in the background and
 can be cancelled; the verified package is installed only once the assistant is
 idle and in front, then OK-SP restarts. A source checkout only reports releases.
 """
-import logging
 from pathlib import Path
 import shutil
 import tempfile
@@ -14,7 +13,7 @@ import re
 import threading
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 import pyappify
@@ -123,16 +122,12 @@ def start_install(job_path):
     package_update._start_applier(os.path.join(folder, package_update.APPLY_SCRIPT), job_path, folder)
 
 
-class Progress(logging.Handler):
-    """Forward PyAppify's "downloaded N% of" log lines as a percentage."""
-
-    def __init__(self, emit):
-        super().__init__(logging.INFO)
-        self.report = emit
-
-    def emit(self, record):
-        if record.msg.startswith("pyappify downloaded %d%%") and record.args:
-            self.report(int(record.args[0]))
+def download_size(value):
+    """Decimal units for both byte counts and bytes per second."""
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if value < 1000 or unit == 'GB':
+            return f'{value:.0f} B' if unit == 'B' else f'{value:.2f} {unit}'
+        value /= 1000
 
 
 class PackageSettings(QDialog):
@@ -224,7 +219,6 @@ class PackageSettings(QDialog):
 class Updates(QObject):
     checked = Signal(object, object, object)
     downloaded = Signal(object, object, object)
-    progress = Signal(int)
 
     def __init__(self, panel, packaged):
         super().__init__(panel)
@@ -241,7 +235,10 @@ class Updates(QObject):
         self.closing = False
         self.checked.connect(self.on_checked)
         self.downloaded.connect(self.on_downloaded)
-        self.progress.connect(self.on_progress)
+        self.meter = None
+        self.progress_timer = QTimer(self)
+        self.progress_timer.setInterval(250)
+        self.progress_timer.timeout.connect(self.refresh_progress)
         self.prompt_timer = QTimer(self)
         self.prompt_timer.setInterval(1500)
         self.prompt_timer.timeout.connect(self.offer)
@@ -254,18 +251,37 @@ class Updates(QObject):
 
         self.dialog = QDialog(panel)
         i18n.bind_attr(self.dialog, 'setWindowTitle', "更新 OK-SP")
-        self.dialog.setMinimumWidth(380)
+        self.dialog.setMinimumWidth(420)
         layout = QVBoxLayout(self.dialog)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
         self.label = QLabel()
         self.label.setTextFormat(Qt.PlainText)
+        self.percent = QLabel()
+        self.amount = QLabel()
+        self.speed = QLabel()
+        for item in (self.label, self.percent, self.speed):
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
         self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(12)
+        def row(left, right):
+            line = QHBoxLayout()
+            line.addWidget(left)
+            line.addStretch()
+            line.addWidget(right)
+            layout.addLayout(line)
         self.cancel_button = QPushButton()
         i18n.bind_attr(self.cancel_button, 'setText', "取消更新")
         self.cancel_button.clicked.connect(self.dialog.reject)
         self.dialog.rejected.connect(self.cancel)
-        layout.addWidget(self.label)
+        row(self.label, self.percent)
         layout.addWidget(self.bar)
+        row(self.amount, self.speed)
         dl_hint = QLabel()
+        dl_hint.setWordWrap(True)
         i18n.bind_attr(dl_hint, 'setText', "下载时可继续使用助手，取消不会影响当前版本。")
         layout.addWidget(dl_hint)
         layout.addWidget(self.cancel_button, alignment=Qt.AlignRight)
@@ -527,39 +543,61 @@ class Updates(QObject):
         cancel = self.job = threading.Event()
         self.panel.update_button.setEnabled(False)
         self.refresh_choices(version)
-        self.label.setText(i18n.t(f"正在从 GitHub 下载 {{version}}…" if source=='github' else f"正在下载 {{version}}…", version=version))
-        self.bar.setRange(0, 0)
+        self.download_source = source
+        meter = self.meter = update_sources.DownloadProgress()
+        self.refresh_progress()
+        self.progress_timer.start()
         self.dialog.show()
         self.report(f"正在下载 {version}…")
 
         def work():
-            handler = Progress(self.progress.emit)
-            logger = logging.getLogger("pyappify")
-            logger.addHandler(handler)
             try:
-                result = update_sources.download(version, STALL_TIMEOUT, cancel, source)
+                result = update_sources.download(version, STALL_TIMEOUT, cancel, source, progress=meter)
             except InterruptedError:
-                return
+                if not cancel.is_set():
+                    self.downloaded.emit(cancel, None, "下载中断，请重新尝试。")
             except update_sources.MirrorUnavailable as e:
                 self.downloaded.emit(cancel, None, update_sources.MirrorUnavailable(str(e)))
             except Exception as e:
                 self.downloaded.emit(cancel, None, str(e) or type(e).__name__)
             else:
                 self.downloaded.emit(cancel, (version, result["job_path"]), "")
-            finally:
-                logger.removeHandler(handler)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def on_progress(self, percent):
-        if self.job:
+    def refresh_progress(self):
+        if self.meter is None:
+            return
+        phase, done, total, speed = self.meter.snapshot()
+        if phase == 'verifying':
+            title = "正在校验 {version}…"
+        elif self.download_source == 'github':
+            title = "正在从 GitHub 下载 {version}…"
+        else:
+            title = "正在下载 {version}…"
+        self.label.setText(i18n.t(title, version=self.download_version))
+        if total and done <= total:
+            percent = done * 100 // total
             self.bar.setRange(0, 100)
             self.bar.setValue(percent)
+            self.percent.setText(f"{percent}%")
+            self.amount.setText(f"{download_size(done)} / {download_size(total)}")
+        else:
+            self.bar.setRange(0, 0)
+            self.percent.clear()
+            self.amount.setText(i18n.t("正在连接下载源…") if phase == 'connecting' else
+                                i18n.t("已下载 {size}", size=download_size(done)))
+        self.speed.setText(f"{download_size(speed)}/s" if speed is not None else "")
+
+    def finish_download(self):
+        self.progress_timer.stop()
+        self.meter = self.job = None
+        self.dialog.hide()
 
     def cancel(self):
         if self.job:
             self.job.set()
-            self.job = None
+            self.finish_download()
             self.panel.update_button.setEnabled(True)
             self.refresh_choices()
             self.report("已取消更新，继续使用当前版本。")
@@ -567,8 +605,7 @@ class Updates(QObject):
     def on_downloaded(self, cancel, stage, error):
         if cancel is not self.job or self.closing:
             return
-        self.job = None
-        self.dialog.hide()
+        self.finish_download()
         self.panel.update_button.setEnabled(True)
         if stage is None:
             self.refresh_choices()
@@ -622,5 +659,5 @@ class Updates(QObject):
         for event in (self.check_job, self.job):
             if event:
                 event.set()
-        self.check_job = self.job = None
-        self.dialog.hide()
+        self.check_job = None
+        self.finish_download()
