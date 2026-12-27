@@ -172,7 +172,7 @@ def room_objective(g,v,img):
     if timed_battle(g):return stage
     # New rooms and renewed rooms have different objective captions.
     words=v.words(img,32,182,230,225,.82,2)
-    if any(s=='与目标交互后进行随机事件' and abs(x-134)<18 and abs(y-204)<10 for s,x,y in words):
+    if any(re.fullmatch(r'[与写]?[目日]标交互后进行随机事件',s) and abs(x-134)<18 and abs(y-204)<10 for s,x,y in words):
         return 'event'
     objective=any(abs(y-204)<10 and ((s=='开启战斗' and 65<x<105) or
                   (s=='与目标交互后开启战斗' and 100<x<145)) for s,x,y in words)

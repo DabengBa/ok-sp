@@ -386,6 +386,18 @@ class RoomHandoff(unittest.TestCase):
             self.words[20]=self.words[20][:1]
             self.assertFalse(room_objective(g,self.reader,self.img))
 
+    def test_event_room_accepts_clipped_badge_over_first_char(self):
+        from hotel import room_objective
+        scores={'progress':.99,'level':.99,'exit':.95}
+        g=cv2.cvtColor(self.img,cv2.COLOR_BGR2GRAY)
+        for text in ('与目标交互后进行随机事件','写目标交互后进行随机事件','写日标交互后进行随机事件','目标交互后进行随机事件'):
+            self.words[32]=[(text,131,203)]
+            with patch('hotel.score',side_effect=lambda gg,k:scores.get(k,0)):
+                self.assertEqual(room_objective(g,self.reader,self.img),'event',text)
+        self.words[32]=[('击败所有敌人：1/6',131,203)]
+        with patch('hotel.score',side_effect=lambda gg,k:scores.get(k,0)):
+            self.assertNotEqual(room_objective(g,self.reader,self.img),'event')
+
     def test_event_marker_and_key_belong_to_distinct_stages(self):
         from hotel_route import T
         crest=cv2.cvtColor(cv2.resize(T['event'],(39,39)),cv2.COLOR_GRAY2BGR)
