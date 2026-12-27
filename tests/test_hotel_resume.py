@@ -17,6 +17,27 @@ class RecoveryTests(unittest.TestCase):
             rows[33]=[]
             self.assertEqual(room_objective(None,self.v,self.img),'')
 
+    def test_sconce_glare_behind_esc_and_progress_allows_low_progress_score(self):
+        from hotel import room_objective
+        g=np.zeros((720,1280),np.uint8)
+        g[20:50,20:50]=243
+        rows={
+            (20,89,235,226):[('11/12',55,111),('辉煌岁月层级难度Ⅲ',105,171),('选择一扇门进入下一房间',125,203)],
+            (20,20,245,70):[('Esc',42,45)],
+            (33,185,216,222):[('选择一扇门进入下一房间',125,203)],
+        }
+        self.v.words.side_effect=lambda img,x,y,r,b,*args:rows.get((x,y,r,b),[])
+        scores={'exit':.484,'progress':.491,'level':.612,'doors':.567}
+        with patch('hotel.room',return_value=''),patch('hotel.score',side_effect=lambda g,k:scores.get(k,0)), \
+                patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room_objective(g,self.v,self.img),'doors')
+            # Without Esc OCR proof or without sconce glare, must still be rejected.
+            rows[(20,20,245,70)]=[]
+            self.assertEqual(room_objective(g,self.v,self.img),'')
+            rows[(20,20,245,70)]=[('Esc',42,45)]
+            g[20:50,20:50]=100
+            self.assertEqual(room_objective(g,self.v,self.img),'')
+
     def test_door_objective_allows_single_crest_covered_char_with_strong_hud(self):
         from hotel import door_objective
         g=np.zeros((720,1280),np.uint8)
