@@ -192,6 +192,24 @@ class DailyTakeover(unittest.TestCase):
             img[y:y+h,x:x+w]=dv.T['training'][:,:,None]
             self.assertIsNone(dv.training_tab(reader,img))
 
+    def test_reward_bypass_runs_in_foreground_after_stuck_moves(self):
+        import numpy as np
+        from daily import RewardApproach
+        rw=RewardApproach()
+        rw.moves=4
+        r=self.route(budget=210)
+        r.h=1
+        img=np.zeros((720,1280,3),np.uint8)
+        with patch('daily.w.GetForegroundWindow',return_value=1), \
+                patch.object(dv,'prompt',return_value=False), \
+                patch.object(dv,'navigation',return_value='world'), \
+                patch.object(dv,'marker',return_value=(640,120)):
+            for _ in range(4):
+                rw.prior=(640,120)
+                rw.approach(r,img,5.)
+        self.assertEqual(r.send.call_args.args[0],'back')
+        self.assertEqual(rw.detours,1)
+
     def test_todo_falls_back_to_menu_when_hotkey_stays_in_world(self):
         r=self.route(budget=210)
         r.page.side_effect=['world','world','menu','todo']

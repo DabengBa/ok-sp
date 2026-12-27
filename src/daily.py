@@ -495,6 +495,7 @@ class RewardApproach:
                     if not (self.moves or self.turns or self.back_steps):
                         route.note('历练 · 已找到白色奖励点，正在靠近')
                     background=route.plan.background is True and w.GetForegroundWindow()!=route.h
+                    behind=False
                     if background and not self.weekly:
                         if not self.orb_seen and img is not None:
                             orb=dv.weekly_marker(img)
@@ -503,12 +504,15 @@ class RewardApproach:
                         # A clamped top arrow can also refer to an object
                         # behind the camera. Back up until the loop is visible.
                         behind=pos[1]>410 or (not self.orb_seen and pos[1]<=140 and abs(pos[0]-640)<190)
-                        if (self.strafe or self.back_steps) and self.bypass(route,img,behind):return False
+                        if behind and (self.strafe or self.back_steps) and self.bypass(route,img,behind):return False
                         if behind:
                             if self.back_steps>=18:raise RuntimeError('未能靠近身后的奖励点')
                             self.back_steps+=1
                             route.send('back',delay=.26)
                             return False
+                    if (not self.weekly and (self.strafe or self.back_steps or self.moves>=4)
+                            and self.bypass(route,img,behind)):
+                        return False
                     if abs(pos[0]-640)>(48 if self.weekly else 86):
                         if background and self.weekly:
                             # UMG mouse movement may leave the camera fixed. Walk
