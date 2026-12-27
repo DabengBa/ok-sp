@@ -348,6 +348,8 @@ class Panel(Shell):
         self.refresh_elapsed(force=True)
         self._refresh_input_mode()
         self._refresh_method_label()
+        if hasattr(self, 'suite') and hasattr(self.suite, 'tools') and hasattr(self.suite.tools, 'refresh_diagnostics'):
+            self.suite.tools.refresh_diagnostics()
         if self._status_raw:
             self.set_status(self._status_raw, self._status_prefix)
         if self._daily_status_raw:

@@ -1447,7 +1447,18 @@
     "重案回顾 · 结算已返回大世界，重新选择副本并核对体力": "Cold Case Review · Settlement returned to overworld, re-selecting domain and checking stamina",
     "暂无已核实的副本、房间或材料记录": "No verified domain, room, or material records yet",
     "活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，按实际份数消耗 10 至 30 点空闲行程。": "When activity is below 100, energy spent is below 150, and the Idle Schedule task is incomplete, run one Peak Service session (10 to 30 Idle Schedule depending on servings).",
-    "仅在不领奖时生效，0 表示最多 99 局。": "Applies only when not claiming rewards. 0 means up to 99 runs."
+    "仅在不领奖时生效，0 表示最多 99 局。": "Applies only when not claiming rewards. 0 means up to 99 runs.",
+    "未发现游戏进程": "No game process found",
+    "窗口尚未显示": "Window is not visible yet",
+    "窗口已最小化，请还原游戏": "Game window is minimized; please restore it",
+    "窗口类不匹配，等待 UnrealWindow": "Window class mismatch; waiting for UnrealWindow",
+    "游戏窗口标题不匹配，请反馈窗口标题": "Game window title mismatch; please report the window title",
+    "绑定窗口已关闭，请重新绑定": "Bound window is closed; please rebind it",
+    "绑定的进程已变化，请重新绑定": "Bound process changed; please rebind it",
+    "多个游戏窗口，请在子会话绑定目标窗口或只保留一个": "Multiple game windows found; bind the target in a child session or keep only one",
+    "无法核实游戏进程，请检查权限或重试": "Unable to verify game process; check permissions or retry",
+    "游戏进程已启动，等待窗口出现": "Game process started; waiting for window",
+    "无法检查游戏窗口，请核对运行权限": "Unable to inspect game window; check run permissions"
   },
   "patterns": [
     [

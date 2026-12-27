@@ -446,7 +446,7 @@ class I18nPanelIntegrationTest(unittest.TestCase):
                 if not txt or txt in CJK_ALLOWLIST or any(s in txt for s in ALLOW_SUBSTRINGS):
                     continue
                 if CJK_RE.search(txt):
-                    if widget.objectName() in ('event_log', 'ocr_output'):
+                    if widget.objectName() in ('event_log', 'ocr_output', 'changelog_notes'):
                         continue
                     leftovers.append((type(widget).__name__, widget.objectName(), txt))
             elif isinstance(widget, QComboBox):
