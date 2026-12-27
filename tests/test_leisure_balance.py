@@ -18,7 +18,7 @@ class LeisureBalance(unittest.TestCase):
         reader=Mock()
         for menu in (True,False):
             for text,want in [('0/300',0),('350/350',350),('327 / 350',327),('405／500',405),
-                              ('1050/1250',1050),('9922/50000',9922),('400/350',None),
+                              ('1050/1250',1050),('9922/50000',9922),('400/350',400),
                               ('0/0',None),('5',None),('350/3O0',None),('-1/350',None),
                               ('6/9/350',None),('350/',None),('未识别',None)]:
                 reader.words.return_value=[(text,0,0)]
@@ -41,7 +41,7 @@ class LeisureBalance(unittest.TestCase):
                     (['59/300+'],'59/350',None),(['59/300+'],'59/300+',None),
                     (['59/300+'],'',None),(['59/300++'],'59/300',None),
                     (['59/300','1'],'59/300',None),(['59/300+1'],'59/300',None),
-                    (['351/350+'],'351/350',None),(['0/0+'],'0/0',None)]:
+                    (['351/350+'],'351/350',351),(['0/0+'],'0/0',None)]:
                 reader=Mock()
                 reader.words.side_effect=[[(t,0,0) for t in wide],[(compact,0,0)]]
                 with self.subTest(menu=menu,wide=wide,compact=compact):

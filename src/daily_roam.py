@@ -323,12 +323,25 @@ def run_coffee(route):
                 route.book.leisure=task.spent
                 checkpoint(route,'coffee')
         # The reward page's exit returns to the business menu first.
-        stage,frame=task.wait({'daily','peak','world'},15,'咖啡结算后未确认营业菜单')
+        stage,frame=task.wait({'daily','peak','world','receipt'},15,'咖啡结算后未确认营业菜单')
+        if stage=='receipt':
+            ledger=resource_ledger(route)
+            if (not (10<=task.spent<=ACTIVITY_CAP) or task.failures
+                    or (ledger is not None and getattr(ledger,'pending',None) is not None)
+                    or task.plan is None or not task.plan.daily_activity):
+                raise ReviewRequired('咖啡领取回执未确认已支付，未重复退出或领取')
+            task.check_window()
+            if screen_name(gray720(frame))!='receipt':
+                raise ReviewRequired('咖啡领取回执状态未变化，未重复退出')
+            def still_receipt():
+                return screen_name(gray720(bridge.grab()))=='receipt'
+            click720(bridge,469,660,entry_check=still_receipt)
+            stage,frame=task.wait({'daily','peak','world'},15,'咖啡回执退出后未确认营业菜单')
         if stage!='world':
             def still_menu():
                 return screen_name(gray720(bridge.grab()))==stage
             if screen_name(gray720(frame))!=stage or not still_menu():
-                raise RuntimeError('营业菜单状态变化')
+                raise ReviewRequired('营业菜单状态变化')
             click720(bridge,1230,42,entry_check=still_menu)
         return task.spent
     finally:

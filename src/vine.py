@@ -14,7 +14,7 @@ from vision import interaction_label
 from screen import CaptureUnavailable,StaleFrame
 from resilience import PauseBackoff
 from ui_guard import ClickHistory, UiOperation, trace_ui
-from vine_rules import BASE,DEFAULT_STRATEGY,STRATEGIES,FACE_CARDS,Rules,mark_key,plan
+from vine_rules import BASE,DEFAULT_STRATEGY,STRATEGIES,FACE_CARDS,Rules,best,mark_key,plan
 from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
@@ -1705,6 +1705,55 @@ class Vine:
         self.report('已识别牌型表 · 点击空白处返回牌桌')
         self.menu_click('close_rules',639,647,.32,entry_check=unchanged)
 
+    def _check_missing_pick(self,cards,move,rules,nums,layout):
+        """Repair at most one omitted card, never a different hand or pattern."""
+        target=move.picks
+        reason='画面未稳定'
+        def probe(a,g):
+            nonlocal reason
+            page=stage(g)
+            if page!='table':
+                if page in ROUND_STAGES:return ('page',page)
+                reason='未核实牌桌'
+                return
+            check_spacing(g)
+            if (not layout.matches(hand_layout(g,len(cards))) or not match(g,'play',.73)
+                    or read_hand(a,allow_selected=True,known=cards)!=cards):
+                reason='手牌变化或未读齐'
+                return
+            if counters(self.v,a)!=nums:
+                reason='回合、分数或次数变化'
+                return
+            shown=preview(self.v,a)
+            if shown:return ('selection',lifted(g),shown)
+            reason='未识别预览'
+
+        for repaired in (False,True):
+            found=self.poll(probe,2,2)
+            if not found:break
+            state,img=found
+            if state[0]=='page':raise ResumablePageChange('牌桌已切换，取消之前的操作')
+            _,picked,shown=state
+            if shown==move.name and picked==target:
+                if repaired:self.report(f'红藤 · 已补选一次并核实牌型预览为「{shown}」')
+                return
+            if repaired:
+                self.report(f'红藤 · 已补选一次，当前「{shown}」仍与目标「{move.name}」不符，未出牌')
+                raise core.BotError('纠偏后牌型预览仍与目标不符，未出牌')
+            if shown==move.name:reason='预览已对，选牌位置不符'
+            elif not picked:reason='选牌为空'
+            elif not set(picked)<set(target):reason='多选或预览与目标不符'
+            elif len(target)-len(picked)!=1:reason='缺少的牌不是恰好一张'
+            elif best([cards[i] for i in picked],rules).name!=shown:reason='预览与已选牌型矛盾'
+            else:
+                missing=next(i for i in target if i not in picked)
+                self.report(f'红藤 · 已确认少选第 {missing+1} 张，核对原手牌后补选')
+                self.set_selection(cards,picked,target)
+                continue
+            break
+        self.report(f'红藤 · 牌型预览复核失败，{reason}，未出牌')
+        raise core.BotError('牌型预览未确认，未出牌')
+
     def play(self,img):
         check_spacing(gray(img))
         cards=read_hand(img,allow_selected=self.opt.advice)
@@ -1860,9 +1909,13 @@ class Vine:
             return (stage(g)=='table' and layout.matches(hand_layout(g,len(cards)))
                     and lifted(g)==move.picks and match(g,action,.73)
                     and read_hand(a,allow_selected=True,known=cards)==cards)
-        if not discard and preview(self.v,chosen)!=move.name:
-            self.table_wait('牌型预览',lambda a,g:ready_to_submit(a,g) and preview(self.v,a)==move.name,
-                            '游戏预览与计算牌型不一致，未出牌',0)
+        if not discard:
+            shown=preview(self.v,chosen)
+            if shown and shown!=move.name:
+                self._check_missing_pick(cards,move,rules,nums,layout)
+            elif not shown:
+                self.table_wait('牌型预览',lambda a,g:ready_to_submit(a,g) and preview(self.v,a)==move.name,
+                                '游戏预览与计算牌型不一致，未出牌',0)
         self.table_wait('出牌前选择',ready_to_submit,'手牌、选中状态或按钮已变化，未提交',2)
         self.last_play=nums,cards
         self.pending_draw=discard,move.picks
@@ -1964,12 +2017,37 @@ class Vine:
             self.ui_finish('unconfirmed')
 
     def defeat_options(self,state):
-        if state=='loss':
-            self.wait(lambda a,g:stage(g)=='loss','失败结算已改变，未点击')
-            self.ui_click('result','summary_verified',640,666,.45,
-                          entry_check=lambda:stage(gray(self.sample()))=='loss')
-        self.wait(lambda a,g:stage(g)=='lost_options','未确认失败结算页，未继续',8)
-        if state=='loss':self.ui_finish('reward_verified')
+        reason='未确认失败结算页，未继续'
+        def options(a,g):return stage(g)=='lost_options'
+        if state!='loss':
+            self.wait(options,reason,8)
+            return
+        # The statistics prompt and the paid choices share a title. Never use
+        # that alone to click through the bottom row of the reward screen.
+        def prompt(g):
+            return stage(g)=='loss' and not any(match(g,k) for k in (
+                'success','loss_again','loss_reward','chest','claim','skip',
+                'retry','leave','received','fee','more','less'))
+        def same_deal():
+            return self.deal_stage=='result' and self.completed_result is None and not self.opt.advice
+        self.wait(lambda a,g:prompt(g),'失败结算已改变，未点击')
+        self.ui_click('result','summary_verified',640,666,.45,
+                      entry_check=lambda:prompt(gray(self.sample())))
+        first=self.ui_pending
+        try:
+            self.wait(options,reason,8)
+        except FrameTimeout:
+            found=self.poll(lambda a,g:'lost_options' if options(a,g) else 'prompt' if prompt(g) else None,2,2)
+            if found and found[0]=='lost_options':return
+            def unchanged():return same_deal() and prompt(gray(self.sample()))
+            if not found or not unchanged():
+                self.report('失败结算 · 未核实同一失败提示，未补点')
+                raise
+            if first:self.ui_retry=(first.step,first.op_id)
+            self.report('失败结算 · 仍在竞秘失败提示，补点空白一次')
+            self.ui_click('result','button_retry',640,666,.45,entry_check=unchanged)
+            self.wait(options,reason,8)
+        self.ui_finish('reward_verified')
 
     def retry_defeat(self,paid):
         g=gray(self.sample())

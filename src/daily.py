@@ -30,6 +30,7 @@ START_PAGES={
     'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
     'world':'大世界','menu':'游戏菜单','todo':'待办事项','roam':'城中漫游','training':'历练列表',
+    'gate':'历练入口',
     'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级',
     'events':'城中大事','first':'城中大事','opening':'城中大事','got':'已获得',
     'estate_city':'城市地产','estate_list':'协助总览','estate_report':'协助报告','estate_team':'协助编队',
@@ -48,6 +49,17 @@ def coffee_hub(img,reader):
     if affairs_target(g,reader):return 'city_activity'
     if cafe_entry(g,reader)[0]=='affairs':return 'city_affairs'
     return ''
+
+
+def safe_gate(img,reader,plan):
+    """Accept a compact HUD only with an exact planned gate, never a partial title."""
+    return (img is not None and bool(plan.budget) and dv.scene(img) in ('','world')
+            and not active(img) and bool(dv.gate(reader,img,plan)))
+
+
+def gate_open(img,reader,plan):
+    return bool(img is not None and plan.budget and dv.prompt(img,'open',reader)
+                and safe_gate(img,reader,plan))
 
 
 def start_stage(img,reader,plan,layout=None):
@@ -73,6 +85,7 @@ def start_stage(img,reader,plan,layout=None):
     if state in ('estate_report','estate_team') and not plan.estate:return ''
     if not state and dv.has(dv.gray(img),'home') and roam.in_bag(img,reader):return 'bag'
     if state not in START_PAGES and return_navigation.available(img,state,reader=reader):return 'return_ui'
+    if not state and plan.budget and gate_open(img,reader,plan):return 'gate'
     return state if state in START_PAGES else ''
 
 
@@ -110,7 +123,13 @@ def approach_gate(route,missing=None):
 
     def entrance(img):
         nonlocal last_ring
-        if not travel and dv.navigation(img)!='world':return False
+        if not travel:
+            state=dv.navigation(img)
+            if state!='world':
+                if state or not safe_gate(img,route.reader,plan):return False
+                # No movement from an unidentified page. Only a verified
+                # interaction prompt may advance the ordinary two-frame check.
+                return dv.open_prompt(img,route.reader) or False
         hint=dv.open_prompt(img,route.reader)
         if hint:return hint
         if direct:
@@ -779,6 +798,8 @@ class Route:
                 anchor=None
                 if point is not None:return None
             s=start_stage(img,self.reader,self.plan,self.shape) if starting else dv.navigation(img)
+            if not s and not starting and 'world' in names and gate_open(img,self.reader,self.plan):
+                s='world'
             return s if s in names else None
         return wait_observation(self,check,'未识别到预期页面',timeout)
 
@@ -1319,6 +1340,7 @@ class Route:
             state=dv.navigation(img)
             if state in ('settings','combat','menu'):return False
             if state=='world':return dv.compact(img)
+            if not state and gate_open(img,self.reader,self.plan):return True
         if self.stable(needs_menu,'未能确认大世界或战斗设置页'):
             self.send('menu')
             self.page('menu')
@@ -2019,9 +2041,9 @@ class Route:
             if initial in ('estate_city','estate_list') and completed('estate'):
                 self.home()
                 initial='world'
-            if initial in START_PAGES and initial not in ('world','menu',*F2,'map','estate_city','estate_list'):
+            if initial in START_PAGES and initial not in ('world','menu','gate',*F2,'map','estate_city','estate_list'):
                 initial,dispatched=self.takeover(initial)
-            if self.plan.training and initial in ('world','menu',*F2) and not self.book.left:
+            if self.plan.training and initial in ('world','menu','gate',*F2) and not self.book.left:
                 self.next_training()
             if self.plan.budget and self.book.left>=self.plan.unit and not completed('training'):
                 if initial=='map':
@@ -2037,7 +2059,7 @@ class Route:
                 if initial in F2:
                     self.note('历练 · 从待办事项直接接手，沿用当前游戏战斗设置')
                 else:
-                    if initial not in ('world','settings','combat'):self.home()
+                    if initial not in ('world','settings','combat','gate'):self.home()
                     if self.plan.verify_combat:self.setup()
                     elif self.plan.auto_combat:self.note('历练 · 沿用游戏当前战斗设置，跳过核对和修改')
                 while True:
@@ -2133,6 +2155,12 @@ class Daily(Entry):
                     # Login, loading and account prompts have priority over navigation.
                     cue=super().detect(img,launcher,reader)
                     if cue.kind!='idle' or cue.stage:return cue
+                if state=='gate':
+                    # An uninitialized/replaced ledger belongs to another plan.
+                    # For the current plan, pending or exhausted budget blocks it.
+                    current=getattr(self.book,'plan',None)==self.plan
+                    if self.book.pending or (current and self.book.left<self.plan.unit):
+                        state=''
                 if state and state!='world':return Cue('resume',stage=state)
         return super().detect(img,launcher,reader)
 

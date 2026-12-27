@@ -594,6 +594,11 @@ class CafePeakUnavailable(core.BotError):
     final=True
 
 
+class CafeDailyBlocked(core.BotError):
+    """A daily cafe result that this live run cannot safely continue."""
+    final=True
+
+
 def peak_blocked_menu(g):
     # An undimmed workshop header distinguishes a disabled button from a modal.
     return service_screen(g)=='daily' or disabled_peak(g)
@@ -702,12 +707,21 @@ def _leisure_marker(g,key,region):
     return x+i,y+j
 
 
-def _leisure_anchored(v,img):
-    # The shop and venue move this HUD. Its icon and plus button bound the
-    # entire value even when a larger counter has shifted the left edge.
+def _leisure_counter(text):
+    # The denominator is the regeneration limit, not an upper bound on
+    # inventory. Reject clipped or padded readings before converting to int.
+    if not isinstance(text,str):return None
+    m=re.fullmatch(r'(0|[1-9][0-9]*)\s*[/／]\s*([1-9][0-9]*)',text.strip())
+    if m:return int(m[1]),int(m[2])
+
+
+def _leisure_anchored(v,img,menu=False):
+    # Menu and reward screens place the same counter at different offsets.
+    # Never include the left ticket in OCR: its edge can add a leading "1"
+    # to BOTH readings of an above-cap value.
     g=gray720(img)
-    icon=_leisure_marker(g,'leisure',(1020,12,1140,66))
-    plus=_leisure_marker(g,'plus',(1100,15,1208,65))
+    icon=_leisure_marker(g,'leisure',(1020,12,1195,66))
+    plus=_leisure_marker(g,'plus',(1100,15,1270,65))
     if icon is False or plus is False:return True,None
     if icon is None or plus is None:return False,None
     info=_leisure_marker(g,'info',(975,12,1100,64))
@@ -715,78 +729,68 @@ def _leisure_anchored(v,img):
         return True,None
     if not 65<=plus[0]-icon[0]<=135 or abs(plus[1]-icon[1])>12:return True,None
     h,w=T['leisure'].shape
-    box=icon[0]+w-2,icon[1]-6,plus[0]-1,icon[1]+h+6
+    left,top,right=icon[0]+w-1,icon[1],plus[0]
+    # Keep the first digit intact. On the 720p HUD it touches the last
+    # column of the ticket's template, especially in a two-digit balance.
+    crops=((2,4.),(0,3.5),(-2,4.))
+    expected=None
+    if right+T['plus'].shape[1]>1208:
+        if menu:return True,None
+        # A separate glyph beside the amount must be the add button. With
+        # a mistaken X, keep the stronger three-crop settlement check.
+        rows=v.words(img,1128,26,1247,54,.85,4)
+        if len(rows)>1:
+            if len(rows)!=2 or rows[1][0] not in ('X','+','＋'):return True,None
+            ph,pw=T['plus'].shape
+            if abs(rows[1][1]-right-pw/2)>4 or abs(rows[1][2]-plus[1]-ph/2)>4:return True,None
+            if abs(rows[0][1]-(left+right)/2)>10 or abs(rows[0][2]-top-h/2)>8:return True,None
+            if rows[1][0]=='X':
+                expected=_leisure_counter(rows[0][0])
+                if expected is None:return True,None
     pair=None
-    for scale in (2.5,2.,3.):
-        rows=v.words(img,*box,.70,scale)
-        if not rows:continue
-        if len(rows)!=1:return True,None
-        text=rows[0][0]
-        m=re.fullmatch(r'([0-9]+)\s*[/／]\s*([0-9]+)',text.strip()) if isinstance(text,str) else None
-        if not m:continue
-        curr,cap=map(int,m.groups())
-        if not cap or pair is not None and pair!=(curr,cap):return True,None
-        if pair is not None:return True,curr
-        pair=curr,cap
-    return True,None
-
-
-def _reward_counter_box(img,value,extra):
-    """Locate a reward counter when OCR mistakes its separate add button for X."""
-    if extra[0]!='X' or not isinstance(img,np.ndarray) or img.shape[:2]!=(720,1280):return
-    g=gray720(img)
-    icon=_leisure_marker(g,'leisure',(1020,12,1180,66))
-    plus=_leisure_marker(g,'plus',(1100,15,1270,65))
-    if not icon or not plus:return
-    if not 65<=plus[0]-icon[0]<=135 or abs(plus[1]-icon[1])>12:return
-    ph,pw=T['plus'].shape
-    if abs(extra[1]-plus[0]-pw/2)>4 or abs(extra[2]-plus[1]-ph/2)>4:return
-    h,w=T['leisure'].shape
-    left,right=icon[0]+w-2,plus[0]-1
-    if abs(value[1]-(left+right)/2)>10 or abs(value[2]-icon[1]-h/2)>8:return
-    return left,icon[1]-6,right,icon[1]+h+6
+    for inset,scale in crops:
+        rows=v.words(img,left,top+inset,right,top+h-inset,.85,scale)
+        if len(rows)>1:return True,None
+        reading=_leisure_counter(rows[0][0]) if rows else None
+        if expected and reading!=expected:return True,None
+        if reading is None:continue
+        if pair and reading!=pair:return True,None
+        if pair and not expected:return True,pair[0]
+        pair=reading
+    return True,expected[0] if expected else None
 
 
 def balance(v,img,menu=False):
     if isinstance(img,np.ndarray) and img.shape[:2]==(720,1280):
-        anchored,amount=_leisure_anchored(v,img)
+        anchored,amount=_leisure_anchored(v,img,menu)
         if anchored:return amount
     # Only this field is variable-width. Do not relax share/round fractions.
     rect=(1080,23,1150,56) if menu else (1150,26,1225,54)
     # Try the wide crop first. A clipped 1050/1250 can still look like 050/125.
     x,y,r,b=rect
-    def counter(text):
-        if not isinstance(text,str):return None
-        m=re.fullmatch(r'([0-9]+)\s*[/／]\s*([0-9]+)',text.strip())
-        return m.groups() if m else None
+    counter=_leisure_counter
     tokens=v.words(img,x-22,y,r+22,b,.85,4)
     if not tokens:
         pair=counter(digits(v,img,rect))
+        if pair and pair[0]>pair[1]:
+            fresh=v.words(img,x-22,y,r+22,b,.85,3)
+            if len(fresh)!=1 or counter(fresh[0][0])!=pair:return None
     else:
         # On the hero and reward screens OCR can merge the add button into
         # the wide crop ("59/300+"). Never strip arbitrary surrounding text.
         text=tokens[0][0]
         if not isinstance(text,str):return None
         separate=len(tokens)==2 and tokens[1][0] in ('+','＋')
-        box=None
-        if len(tokens)>1 and not separate:
-            if menu or len(tokens)!=2:return None
-            box=_reward_counter_box(img,*tokens)
-            if not box:return None
-        if separate or box or text.rstrip().endswith(('+','＋')):
-            pair=counter(text if separate or box else text.rstrip()[:-1])
-            # Both fields must match exactly, including the leading digits.
+        if len(tokens)>1 and not separate:return None
+        if separate or text.rstrip().endswith(('+','＋')):
+            pair=counter(text if separate else text.rstrip()[:-1])
             if not pair or pair!=counter(digits(v,img,rect)):return None
-            if box:
-                # Do not discard an uncertain glyph. Independently confirm
-                # both complete numbers between the two verified HUD icons.
-                for scale in (2.5,3.):
-                    fresh=v.words(img,*box,.85,scale)
-                    if len(fresh)!=1 or counter(fresh[0][0])!=pair:return None
-        else:pair=counter(text)
-    if not pair:return None
-    current,maximum=map(int,pair)
-    if maximum>0 and current<=maximum:return current
+        else:
+            pair=counter(text)
+            # As with the anchored path, require two matching reads before
+            # accepting overflow. A clipped leading digit must not pass.
+            if pair and pair[0]>pair[1] and counter(digits(v,img,rect))!=pair:return None
+    return pair[0] if pair else None
 
 
 def ticket_cost(v,img,g,start,end):
@@ -1079,6 +1083,18 @@ class Affairs:
                 raise core.AbortRequested('咖啡工坊账号发生变化，未继续操作')
             self._uid=uid
 
+    def require_daily_ready(self):
+        """Keep the original window, permission and pending-ledger guards."""
+        ledger=getattr(self,'ledger',None)
+        if ledger is not None and getattr(ledger,'pending',None) is not None:
+            raise CafeDailyBlocked('日常账单待核对，未领取或跳过咖啡奖励')
+        self.check_window()
+        h=(self._window or (None,None))[0]
+        if isinstance(h,int) and h:
+            from screen import read_only
+            if read_only(h):
+                raise core.AbortRequested('游戏权限发生变化，未继续操作')
+
     def rescan_after_pause(self,backoff,reason):
         from screen import read_only
         self.check_window()
@@ -1176,7 +1192,8 @@ class Affairs:
         from vine_entry import Approach,activate_entry
         allowed={'world','game_menu','city','affairs','map','approach','counter',
                  'daily','peak','menu','playing','claim','receipt','failed'}
-        if self.manual:allowed.update(('score','failed_score','skip_pending'))
+        if self.manual or (self.plan is not None and self.plan.daily_activity):
+            allowed.update(('score','failed_score','skip_pending'))
         stage,frame=self.wait_progress(allowed | {'return_ui'},30 if self.manual else 8,
                               '未确认咖啡工坊进度，请检查游戏画面或弹窗',True)
         if stage=='return_ui':
@@ -1283,10 +1300,10 @@ class Affairs:
             with op.gesture():
                 sent=click720(self.bridge,*current,entry_check=unchanged,settlement=True)
             if not op.dispatched:op.dispatch('not_sent' if sent is False else 'unknown')
-            # Daily activity can lose the same score dismissal in PostMessage
+            # Daily activity can lose the same score dismissal in either input
             # mode. Only the verified blank space may be retried for this job.
             if sent is False or not (self.manual or action=='score' and self.plan is not None
-                                     and self.plan.daily_activity and getattr(self.bridge,'last_background',None) is True):return
+                                     and self.plan.daily_activity):return
             # Recheck within the capture backend's 1.6 s still-frame limit.
             for _ in range(3):
                 self.pause(.30)
@@ -1324,6 +1341,11 @@ class Affairs:
 
     def open_service(self,stage,frame):
         from vine_entry import activate_entry
+        if (self.plan is not None and self.plan.daily_activity
+                and stage in ('score','failed_score','claim','receipt','failed','skip_pending')):
+            # Daily activity never advances or discards an unverified result here.
+            # run() decides whether this live run owns the peak attempt.
+            return stage
         if stage in ('score','failed_score'):
             stage,frame=self.continue_score()
         if stage=='failed' and not self.manual:
@@ -1449,6 +1471,8 @@ class Affairs:
     def collect(self):
         if not self.plan or not self.plan.budget:
             raise core.BotError('领取奖励已关闭')
+        if self.plan.daily_activity:
+            self.require_daily_ready()
         with UiOperation('coffee','bill','balance_check',getattr(self.bridge,'last_background',None)) as op:
             op.dispatch('read_only')
             charge=self.read_bill()
@@ -1613,6 +1637,19 @@ class Affairs:
         finally:
             self.bot.analyzer.order_observer=None
 
+    def recapture_settlement(self):
+        """Read the already visible result once more; never click or pay here."""
+        self.require_daily_ready()
+        try:
+            state,frame=self.wait({'score','failed_score','claim','receipt','failed'},4,
+                                  '制作中断后未确认营业评分或待领取页，未领取')
+        except CafePageTimeout as timeout:
+            raise CafeDailyBlocked('制作中断后未确认营业评分或待领取页，未领取或跳过') from timeout
+        self.require_daily_ready()
+        if self.v is not None:
+            self.check_account(color720(frame))
+        return state,frame
+
     def finish_session(self):
         orders=CoffeeOrders(self) if self.quick_verified else None
         results={'score','failed_score','claim','receipt','failed'}
@@ -1634,6 +1671,12 @@ class Affairs:
                 continue
             except _SettlementVisible:
                 self.report('制作复核 · 选材料时已到结算，停止补点并核对结果')
+            except core.StepTimeout as exc:
+                if self.plan is None or not self.plan.daily_activity:raise
+                self.report(f'制作复核 · {exc}，停止点击，短时复核已出现的结算页')
+                self.bot.analyzer.clear_recorded_order_row()
+                state,frame=self.recapture_settlement()
+                break
             try:
                 state,frame=self.wait_progress(results,12,'未能确认营业结算，仅核对当前局')
             except core.BotError:
@@ -1648,7 +1691,7 @@ class Affairs:
             if self.manual:round_checkpoint(getattr(self,'ledger',None),self.done)
             self.report(f'制作复核 · 第 {self.done} 局营业失败，未领取奖励')
             if self.plan.daily_activity:
-                raise core.BotError('峰值营业失败，已保留结算页，未领取奖励')
+                raise CafeDailyBlocked('峰值营业失败，已保留结算页，未领取奖励')
         return state,frame
 
     def settlement_diagnostics(self):
@@ -1728,6 +1771,9 @@ class Affairs:
             return '咖啡工坊 · 保留体力后不足预计消耗，未开局'
         if self.plan.budget==0:
             return self.run_unpaid()
+        daily=bool(self.plan.daily_activity)
+        if daily:
+            self.require_daily_ready()
         while ((self.plan.rounds is None or self.done<self.plan.rounds)
                and within_budget()):
             self.bridge.deadline = time.monotonic()+720
@@ -1735,9 +1781,11 @@ class Affairs:
             if stage=='insufficient' and self.plan.rounds is None:
                 if not self.done:return '咖啡工坊 · 保留体力后不足预计消耗，未开局'
                 break
-            if self.plan.daily_activity:
+            if daily:
                 if stage=='insufficient':return '未消耗空闲行程'
-                if stage!='peak':raise core.BotError('未确认本次峰值营业开局，未领取')
+                if stage=='failed':raise CafeDailyBlocked('峰值营业失败，已保留结算页，未领取奖励')
+                if stage=='playing':raise CafeDailyBlocked('未确认本次峰值营业开局，未接手已有订单')
+                if stage!='peak':raise CafeDailyBlocked('未确认本次峰值营业开局，未领取或跳过已有结算')
             if stage=='receipt':
                 return '已在领取后的页面，未重复操作'
             if stage!='claim':

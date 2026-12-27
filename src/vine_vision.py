@@ -149,8 +149,16 @@ def lifted(g,n=None,verify=None,*,layout=None):
         # In the tighter 10-card layout the plain brightness probe at slot 8
         # can overlap bright scenery/selection UI. Eight-card hands have the
         # same risk when a bright card face or scenery fills the top strip.
-        found=[i for i in found if _raised_face_ok(g,layout.xs[i])]
+        found=[i for i in found if _raised_face_ok(g,layout.xs[i])
+               and (len(layout.xs)!=8 or not _rank_still_down(g,layout.xs[i]))]
     return tuple(found)
+
+
+def _rank_still_down(g,x):
+    # A bright opponent behind a hand can resemble a raised J. A real lift
+    # moves the printed corner out of its normal band, even on adjacent pairs.
+    _,strength,margin=rank_at(g,x)
+    return (strength>=.76 and margin>=.05) or (strength>=.72 and margin>=.18)
 
 
 def rank_at(g,x):

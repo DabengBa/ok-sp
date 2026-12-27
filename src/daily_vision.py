@@ -1408,11 +1408,17 @@ def gate_glow(img):
     if not all(lit[i:i+60].mean()>.055 for i in range(0,210,60)):return False
     return 430<np.nonzero(lit)[1].mean()+330<835
 
+_GATE_CONFLICT=re.compile(r'购买|支付|充值|扣除|兑换|付费|领取|确认|取消|结算|放弃|交易|花费|消耗|出售|售价|金额')
+
+
 def gate(v,img,plan):
     # A direct teleport can put the name right below the top HUD. On
     # illuminated walls the gold family line may disappear, so verify
     # the wolf badge immediately above its exact title instead.
     words=v.words(img,293,27,960,392,.73,2)
+    # A purchase, settlement or choice dialog sharing the crop is a conflict.
+    # Never let an exact title fragment override it.
+    if game_text.risk(words) or _GATE_CONFLICT.search(game_text.warning_text(words)):return None
     for s,x,y in words:
         if s!=plan.name:continue
         if any(t==plan.group and abs(u-x)<30 and 10<b-y<45 for t,u,b in words):return x,y

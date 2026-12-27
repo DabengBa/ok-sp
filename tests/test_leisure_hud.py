@@ -59,7 +59,9 @@ class LeisureHUD(TestCase):
         self.assertEqual(read(),172)
         self.assertEqual(read(value='405/450'),405)
         self.assertIsNone(read(menu=True))
-        for value in ('172/350X','172/350+','401/350','172/0','17X/350'):
+        self.assertEqual(read(value='401/350'),401)
+        self.assertIsNone(read(value='401/350',reads=['401/350','401/350','401/35']))
+        for value in ('172/350X','172/350+','172/0','17X/350'):
             with self.subTest(value=value):self.assertIsNone(read(value=value))
         for extra in (('X',1216,39),('X',1235,29),('1',1235,38),('?',1235,38)):
             with self.subTest(extra=extra):self.assertIsNone(read(extra=extra))
