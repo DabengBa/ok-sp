@@ -7,7 +7,7 @@ from vision import Seen,interaction_badge,interaction_label
 from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent,floor_number
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,StayRetry,header,TIERS
-from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
+from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay,room_context_from_rows
 
 with np.load(ASSETS / 'hotel_hud.npz',allow_pickle=False) as data:
     T={k:data[k] for k in data}
@@ -17,6 +17,22 @@ MENU={'result':'退房离店','cards':'催化剂选择','gift':'礼宾卡选择'
       'doors':'选择下一个房间','lobby':'等待房间交互','start':'开启战斗','approach':'靠近沙漏',
       'event':'随机事件电话'}
 PREFIX='希尔伯特旅馆 · '
+
+
+class _HeaderMemo:
+    """Memoize identical OCR calls and capture the HUD header within one frame."""
+    def __init__(self,reader):
+        self._reader=reader
+        self._cache={}
+        self.header=None
+
+    def words(self,img,x0,y0,x1,y1,threshold=.8,scale=1):
+        key=(x0,y0,x1,y1,scale)
+        if key in self._cache:return self._cache[key]
+        rows=self._reader.words(img,x0,y0,x1,y1,threshold,scale)
+        self._cache[key]=rows
+        if (x0,y0,x1,y1)==(20,89,235,226):self.header=rows
+        return rows
 # Both start the same run: 登记入住 from the top, 续订客房 mid-way. They share
 # the same row as 终止并结算, so only an exact word match may be clicked.
 ENTRY=('登记入住','续订客房')
@@ -928,6 +944,9 @@ class Hotel:
             self.result_hits=0
             self.stage=''
         if not battle:
+            raw_v=v
+            memo=_HeaderMemo(raw_v) if raw_v is not None else None
+            if memo is not None:v=memo
             stage=room_objective(g,v,img) if cfg.get('hotel_start') else room(g)
             if (not stage and now>=self.next_defeat_check and cfg.get('hotel_route')
                     and not (self.entry.target and self.entry.selecting_tab)):
@@ -1058,12 +1077,22 @@ class Hotel:
                     verified_door=(not timed_battle(g) and
                         ((not shop and score(g,'doors')>.80) or has_door_objective()))
                     if verified_door and self.recovery.expired(now) and self.recovery.floor:
-                        # Skip full-width doorway OCR once the room timeout has run out;
-                        # otherwise >2s frames keep triggering slow_frame=True and clearing
-                        # recovery.last before the two-frame pause check can send Esc.
-                        floor=floor_number(g,img,v)
+                        # Skip full-width doorway OCR and reuse the header OCR already
+                        # read by room_objective; otherwise >2s frames keep triggering
+                        # slow_frame=True and clearing recovery.last before Esc.
+                        floor=None
+                        ctx=None
+                        if memo is not None and memo.header is not None:
+                            import unicodedata
+                            fracs=[int(s.split('/')[0]) for s,_,y in memo.header
+                                   if re.fullmatch(r'(?:[1-8]/8|(?:[1-9]|1[0-2])/12)',s) and abs(y-111)<10]
+                            if len(fracs)==1:floor=fracs[0]
+                            norm=[unicodedata.normalize('NFKC',s) for s,_,_ in memo.header]
+                            ctx=room_context_from_rows(norm,img)
+                        if floor is None:floor=floor_number(g,img,v)
                         if floor==self.recovery.floor:
-                            recovery=self.recovery.watch(floor,True,now,reader=v,img=img,
+                            recovery=self.recovery.watch(floor,True,now,reader=raw_v,img=img,
+                                context=ctx,
                                 entry=self.entry.setup.context if self.entry.clicked else None)
                             if recovery:return recovery
                 route=self.route.observe(img,g,stage,now,v)

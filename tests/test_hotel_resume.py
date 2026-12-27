@@ -533,3 +533,32 @@ class RecoveryTests(unittest.TestCase):
             s2=h.observe(self.img,None,self.v,self.cfg,32.0)
             self.assertEqual(s2.action,'menu')
             self.assertEqual(h.recovery.expected,('辉煌岁月层级',3))
+
+    def test_expired_recovery_reuses_header_ocr_without_extra_floor_or_context_calls(self):
+        h=Hotel()
+        h.recovery.watch(5,True,1.,approaching=True)
+        h.last_frame=31.
+        h.stage='doors'
+        rows={
+            (20,89,235,226):[('5/12',55,111),('辉煌岁月层级难度川',105,171),('选择一扇门进入下一房间',125,203)],
+            (20,20,245,70):[('Esc',42,45)],
+            (33,185,216,222):[('选择一扇门进入下一房间',125,203)],
+        }
+        calls=[]
+        def read(img,x,y,r,b,*args):
+            calls.append((x,y,r,b))
+            return rows.get((x,y,r,b),[])
+        self.v.words.side_effect=read
+        self.img[20:40,20:40]=220
+        self.img[166:176,[163,167,168,172,173]]=220
+        scores={'exit':.66,'progress':.64,'level':.68,'doors':.58}
+        with patch('hotel.room',return_value=''),patch('hotel.score',side_effect=lambda g,k:scores.get(k,0)), \
+                patch('hotel.timed_battle',return_value=''), \
+                patch.object(h.route,'observe',side_effect=AssertionError('route.observe should be skipped')):
+            s1=h.observe(self.img,None,self.v,self.cfg,31.5)
+            self.assertFalse(s1.action)
+            self.assertNotIn((19,95,106,128),calls)
+            self.assertNotIn((24,156,262,184),calls)
+            s2=h.observe(self.img,None,self.v,self.cfg,32.0)
+            self.assertEqual(s2.action,'menu')
+            self.assertEqual(h.recovery.expected,('辉煌岁月层级',3))

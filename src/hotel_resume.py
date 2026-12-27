@@ -37,9 +37,7 @@ def one_stem(img,x,y):
     return len(groups)==1 and 1<=len(groups[0])<=2 and bars.sum()<=24
 
 
-def room_context(v,img):
-    # The 2x room label often drops one stroke of III at 1440p.
-    rows=names(v,img,(24,156,262,184),2.5)
+def room_context_from_rows(rows,img):
     # On a dark door the last I can disappear in every OCR pass. Require
     # three thin, separated gold stems at the actual HUD label, not a
     # cached preference. A diagonal V must not count as another stem.
@@ -51,6 +49,11 @@ def room_context(v,img):
     found=[(tier,i) for tier in TIERS for i in range(1,len(ROMAN))
            if tier+'难度'+ROMAN[i] in rows]
     return found[0] if len(found)==1 else None
+
+
+def room_context(v,img):
+    # The 2x room label often drops one stroke of III at 1440p.
+    return room_context_from_rows(names(v,img,(24,156,262,184),2.5),img)
 
 
 def pause_choice(v,img,floor,expected=None):
@@ -205,7 +208,7 @@ class DoorRecovery:
         return not (self.crossing and not self.extended and self.progress_at is not None
                     and now-self.progress_at<=PROGRESS_WINDOW)
 
-    def watch(self,floor,verified,now,*,approaching=False,progress=False,entry=None,reader=None,img=None):
+    def watch(self,floor,verified,now,*,approaching=False,progress=False,entry=None,context=None,reader=None,img=None):
         if self.phase:return
         # An unreadable fraction during walking must not keep restarting
         # the timeout. Never act on the cached floor or carry a pending Esc.
@@ -242,7 +245,7 @@ class DoorRecovery:
             return self.stop('本层恢复后仍未找到门，请手动过门')
         # Use the actual registered difficulty, never a preference. When
         # taking over mid-run require two consecutive room readings.
-        current=entry or (room_context(reader,img) if reader is not None else None)
+        current=entry or context or (room_context(reader,img) if reader is not None else None)
         if self.last!=('pause',floor):
             self.candidate=current
             self.last=('pause',floor)
