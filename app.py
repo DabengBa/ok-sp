@@ -1306,7 +1306,7 @@ def run_managed(app,win,request):
         QTimer.singleShot(0,lambda:app.exit(1))
 
     def start():
-        command_log('启动 '+request.task+' · 预算 '+str(request.budget))
+        command_log('收到任务请求 · '+request.task+' · 预算 '+str(request.budget))
         if request.resolution:command_log('管家指定窗口尺寸 '+request.resolution+' · 按助手的 16:9 窗口设置处理')
         try:
             handle=None if win.child_mode else locate()

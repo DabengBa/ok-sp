@@ -5,7 +5,7 @@ import threading
 import time
 
 from PySide6.QtCore import QDateTime, Qt
-from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLabel, QLineEdit, QMessageBox
 from qfluentwidgets import CheckBox, ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 
@@ -50,7 +50,9 @@ def row(parent,*widgets):
     box=surface('clear')
     bar=layout(box,True,gap=10)
     for item in widgets:bar.addWidget(item)
-    bar.addStretch()
+    if widgets and isinstance(widgets[-1],QLabel) and widgets[-1].wordWrap():
+        bar.setStretch(len(widgets)-1,1)
+    else:bar.addStretch()
     parent.addWidget(box)
 
 
@@ -229,6 +231,16 @@ class Suite:
     def schedule(self):
         area,body=page('计划任务')
         j=self.j
+        # The schedule selector and the unfinished run have separate lifetimes.
+        # Keep the route to recovery above the disabled editor on small screens.
+        self.recovery_bar=surface()
+        notice=layout(self.recovery_bar,True,margins=(18,12,18,12),gap=12)
+        self.recovery_text=label('',14,wrap=True,tr=False)
+        self.recovery_jump=Button('secondary',slot=self.open_recovery,tr=False)
+        notice.addWidget(self.recovery_text,1)
+        notice.addWidget(self.recovery_jump)
+        body.addWidget(self.recovery_bar)
+        self.schedule_area=area
         box=card(body,'任务队列','按顺序执行，任务之间须识别到大世界。每项最多排一次。修改后请保存，未保存的编辑不会生效。')
         self.editor=surface('clear')
         fields=layout(self.editor,gap=12)
@@ -297,7 +309,9 @@ class Suite:
         box.addWidget(self.saved)
         box.addWidget(self.state)
         row(box,btn('运行已保存队列',self.start),btn('本项结束后暂停',self.pause),btn('继续队列',self.resume))
-        row(box,btn('核对后跳过当前项',self.skip),btn('清空待执行项',self.clear))
+        self.skip_button=btn('核对后跳过当前项',self.skip)
+        self.clear_button=btn('清空待执行项',self.clear)
+        row(box,self.skip_button,self.clear_button)
         self.plans.build(body,card,row)
         self.show_plan()
         return area
@@ -317,6 +331,28 @@ class Suite:
             combo.removeItem(index)
             combo.insertItem(index+action,i18n.t(TASKS[key]),userData=key)
             combo.setCurrentIndex(index+action)
+
+    def open_recovery(self):
+        # Scrolling is the only action here. Never confirm a debit or resume.
+        target=self.receipts if self.j.accounts.pending else self.state
+        self.schedule_area.ensureWidgetVisible(target,0,130)
+
+    def refresh_recovery(self):
+        j=self.j
+        review=bool(j.accounts.pending)
+        stopped=not (self.running or j.blocked)
+        self.skip_button.setEnabled(stopped and bool(j.active) and not review)
+        self.clear_button.setEnabled(stopped and bool(j.pending) and not review)
+        self.recovery_bar.setVisible(stopped and bool(j.pending or review))
+        if not stopped or not (j.pending or review):return
+        if review:
+            text=i18n.t('有消费待核对。请先核对游戏余额，再确认是否扣除。')
+        else:
+            hint=('上次的「{task}」尚未完成。「不启用」只关闭定时启动，未完成的队列仍会保留。'
+                  if j.mode=='不启用' else '上次的「{task}」尚未完成。')
+            text=i18n.t(hint,task=i18n.t(TASKS[j.pending[0]]))
+        self.recovery_text.setText(text)
+        self.recovery_jump.setText(i18n.t('查看资源与账单' if review else '查看运行与恢复'))
 
     def show_plan(self,msg=''):
         self._last_msg=msg
@@ -361,6 +397,7 @@ class Suite:
                 if not j.rotation or j.blocked:ui.set_state_text(state_msg,raw=False)
                 ui.restore()
         self.state.setText(state_msg.strip() or i18n.t('等待启动'))
+        self.refresh_recovery()
         self.editor.setEnabled(not (j.pending or j.blocked or self.running))
         self.choice.setEnabled(not j.blocked)
         self.insert_button.setEnabled(bool(j.pending and not j.blocked and not j.rotation and not self.cli and not self.awaiting))
@@ -680,6 +717,8 @@ class Suite:
             return '管家单项未完成。用零预算（--budget 0）再次启动同一项可保留进度，无需清空队列。'
         if j.has_spending:
             return '未完成的队列有消费记录或预算授权。请先核对「计划任务 → 资源与账单」，再到「运行与恢复」不消费续跑。'
+        if not j.active:
+            return '队列仍有待执行项。请到「计划任务 → 运行与恢复」继续队列。确认放弃整轮时才选「清空待执行项」。'
         return '未完成的队列需手动处理。请到「计划任务 → 运行与恢复」继续队列或核对后跳过当前项。'
 
     def validate_daily_command(self,args):
@@ -707,7 +746,8 @@ class Suite:
         if self.running or self.busy():return '已有任务正在执行'
         args=self.resolve_command(args)
         if (self.j.pending or self.j.active) and not self.j.can_resume_managed(args):
-            return self.recovery_hint()+' · '+'、'.join(TASKS[k] for k in self.j.pending)
+            note='「不启用」只关闭定时启动，未完成的队列仍会保留。' if self.j.mode=='不启用' else ''
+            return '上次队列 · '+'、'.join(TASKS[k] for k in self.j.pending)+' · '+note+self.recovery_hint()
         order=self.j.order if args.task=='queue' else [args.task]
         if not order:return '请先在计划任务中选择任务'
         if 'daily' in order:

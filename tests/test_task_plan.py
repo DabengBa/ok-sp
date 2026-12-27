@@ -475,6 +475,54 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(q.goals.path.read_bytes(),original)
         self.assertFalse(q.j.path.exists())
 
+    def test_disabled_timer_does_not_clear_legacy_daily_or_hide_recovery(self):
+        q=self.q
+        self.assertTrue(q.recovery_bar.isHidden())
+        q.j.begin('daily')
+        q.j=Journal(q.j.path.parent)
+        q.show_plan()
+        self.assertEqual(q.j.mode,'不启用')
+        self.assertFalse(q.recovery_bar.isHidden())
+        self.assertIn('每日任务',q.recovery_text.text())
+        self.assertIn('只关闭定时启动',q.recovery_text.text())
+        self.assertFalse(q.skip_button.isEnabled())
+        self.assertTrue(q.clear_button.isEnabled())
+        request=command('-t 1 -e --headless'.split())
+        original=q.j.path.read_bytes()
+        q.command(request)
+        self.assertIn('只关闭定时启动',q.command_result)
+        self.assertIn('运行与恢复',q.command_result)
+        self.assertNotIn('跳过当前项',q.command_result)
+        with patch.object(q.schedule_area,'ensureWidgetVisible') as jump:
+            q.recovery_jump.click()
+            self.assertIs(jump.call_args.args[0],q.state)
+        self.assertEqual(q.j.path.read_bytes(),original)
+        self.daily.assert_not_called()
+        q.j.dispatch()
+        q.show_plan()
+        self.assertTrue(q.skip_button.isEnabled())
+        self.assertIn('核对后跳过当前项',q.command_problem(request))
+        q.skip()
+        self.assertTrue(q.recovery_bar.isHidden())
+        self.assertFalse(q.j.pending)
+
+    def test_pending_charge_routes_to_receipts_without_confirming_or_clearing(self):
+        q=self.q
+        q.j.begin('daily')
+        q.j.dispatch()
+        q.j.accounts.open('daily',{'energy':30}).reserve('energy',30)
+        q.show_plan()
+        original=q.j.path.read_bytes()
+        self.assertFalse(q.recovery_bar.isHidden())
+        self.assertIn('账单',q.recovery_jump.text())
+        self.assertFalse(q.skip_button.isEnabled() or q.clear_button.isEnabled())
+        with patch.object(q.schedule_area,'ensureWidgetVisible') as jump:
+            q.recovery_jump.click()
+            self.assertIs(jump.call_args.args[0],q.receipts)
+        self.assertEqual(q.j.path.read_bytes(),original)
+        self.assertEqual(q.j.accounts.pending,('daily','energy',30))
+        self.daily.assert_not_called()
+
     def test_manager_refuses_old_queues_and_never_replays_a_settled_charge(self):
         q,p=self.q,self.p
         args=command('-t 1 -e --budget 0'.split())
