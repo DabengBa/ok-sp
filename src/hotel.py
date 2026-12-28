@@ -151,7 +151,7 @@ def room_objective(g,v,img):
         level_score=score(g,'level')
         doors_score=score(g,'doors')
         standard=progress_score>=.78 and (exit_score>=.78 or level_score>=.78)
-        sconce_doors=(g is not None and doors_score>=.55 and progress_score>=.45
+        sconce_doors=(g is not None and doors_score>=.45 and progress_score>=.45
                       and level_score>=.60 and not timed_battle(g)
                       and float(g[20:70,20:70].max())>180.)
         if not standard and not sconce_doors and (exit_score<=.75 or doors_score<.40):return stage

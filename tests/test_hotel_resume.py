@@ -140,6 +140,24 @@ class RecoveryTests(unittest.TestCase):
         with patch('hotel.score',side_effect=lambda g,k:base[k]),patch('hotel.timed_battle',return_value='0/3'):
             self.assertEqual(room(self.img),'lobby')
 
+    def test_room_objective_sconce_doors_accepts_glare_washed_threshold_frame(self):
+        from hotel import room_objective
+        g=np.zeros((720,1280),np.uint8)
+        g[30:40,30:40]=234
+        scores={'result':0.,'trophies':0.,'cards':0.,'gift':0.,'shop':0.,'buy':0.,
+                'doors':.458,'progress':.751,'level':.640,'exit':.701,'start_goal':.15,'key':.223}
+        def words(img,x,*args):
+            if x==20 and args[0]==89:return [('3/8',50,110),('辉煌岁月层级难度I',105,170),('选择一扇门进入下一房间',126,203)]
+            if x==20 and args[0]==20:return [('Esc',48,62)]
+            if x in (32,33):return [('选择一扇门进入下一房间',126,203)]
+            return []
+        self.v.words.side_effect=words
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room_objective(g,self.v,self.img),'doors')
+        scores['doors']=.44
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room_objective(g,self.v,self.img),'')
+
     def test_room_iii_requires_three_separate_stems_to_correct_ocr(self):
         from hotel_resume import room_context
         self.v.words.side_effect=None
