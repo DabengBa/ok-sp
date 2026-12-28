@@ -128,6 +128,18 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(hotel_entry.dv,'navigation',return_value=''):
             self.assertIsNone(hotel_entry.at_desk(self.img,self.v))
 
+    def test_room_doors_accepts_1080p_supply_corridor_scores_safely(self):
+        from hotel import room
+        base={'result':0.,'trophies':0.,'cards':0.,'gift':0.,'shop':0.,'buy':0.,
+              'doors':.61,'progress':.91,'level':.71,'exit':.95,'start_goal':.20,'key':.30}
+        with patch('hotel.score',side_effect=lambda g,k:base[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room(self.img),'doors')
+        with patch('hotel.score',side_effect=lambda g,k:0.45 if k=='start_goal' else base[k]), \
+             patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room(self.img),'lobby')
+        with patch('hotel.score',side_effect=lambda g,k:base[k]),patch('hotel.timed_battle',return_value='0/3'):
+            self.assertEqual(room(self.img),'lobby')
+
     def test_room_iii_requires_three_separate_stems_to_correct_ocr(self):
         from hotel_resume import room_context
         self.v.words.side_effect=None

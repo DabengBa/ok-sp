@@ -124,7 +124,7 @@ def room(g):
         return ''
     if score(g,'buy')>.77:return 'buy'
     if (score(g,'doors')>.74
-            or (score(g,'doors')>.64 and progress>.88 and level>.75 and score(g,'exit')>.90
+            or (score(g,'doors')>.60 and progress>.88 and level>.70 and score(g,'exit')>.90
                 and score(g,'start_goal')<.40 and score(g,'key')<.55 and not timed_battle(g))):
         return 'doors'
     if score(g,'start_goal')>.74:
