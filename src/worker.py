@@ -564,7 +564,7 @@ class Worker(QObject):
                         # A desk or a room has no access to the world settings menu.
                         # Do not mark this takeover as a successful settings check.
                         from hotel_entry import at_desk
-                        from hotel import room_objective, score as hotel_score, selecting
+                        from hotel import at_checkout, room_objective, score as hotel_score, selecting
                         sg=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
                         if (battle or room(sg)
                                 or (not setup.history and (at_desk(small,vision)
@@ -573,6 +573,7 @@ class Worker(QObject):
                                          or (hotel_score(sg,'doors')>=.45 and hotel_score(sg,'progress')>=.45
                                              and hotel_score(sg,'level')>=.55))
                                         and room_objective(sg,vision,small))
+                                    or (hotel_score(sg,'exit')>.90 and at_checkout(room(sg),sg,vision,small))
                                     or selecting(vision,small)
                                     or (hotel_score(sg,'progress')<.3 and hotel_score(sg,'exit')<.3
                                         and hotel.phone.phone_crest(small,sg))))):
