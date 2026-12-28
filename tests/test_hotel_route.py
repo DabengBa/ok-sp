@@ -1775,6 +1775,14 @@ class HotelRecovery(unittest.TestCase):
         s=pe.observe(self.img,draw(),self.reader,1.4)
         self.assertEqual((s.action,s.label),('click','希尔伯特旅馆 · 继续事件对白'))
 
+    def test_phone_event_same_pending_tolerates_narration_edge_ocr_jitter_only(self):
+        from hotel_route import PhoneEvent
+        a=('希尔伯特旅馆','一盘香气扑鼻的烤肉被端上了桌。你划开金黄的脆皮，极度满足的幸福感击中了你，瞬间解开了你脑海中困扰多日的谜团。','')
+        b=('希尔伯特旅馆','盘香气扑鼻的烤肉被端上了桌。你划开金黄的脆皮，极度满足的幸福感击中了你，瞬间解开了你脑海中困扰多日的谜团','')
+        self.assertTrue(PhoneEvent._same_pending(a,b))
+        self.assertFalse(PhoneEvent._same_pending((a[0],a[1],'食肉者狂欢'),(b[0],b[1],'食肉者狂欢')))
+        self.assertFalse(PhoneEvent._same_pending(('架空',a[1],''),b))
+
 
 class HotelSetupTests(unittest.TestCase):
     def test_hotel_tab_retry_is_bounded_and_rechecks_tile(self):

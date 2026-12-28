@@ -979,15 +979,22 @@ class PhoneEvent:
             self.point=(1282,1338)
             action='继续事件对白'
         self.pending=(speaker,line,exit_row[0] if exit_row else '')
-        repeat=self.pending in self.sent
-        if (repeat and self.pending!=self.retry) or (len(self.sent)>=(20 if guest else 10) and not exit_row):
+        repeat=any(self._same_pending(self.pending,item) for item in self.sent)
+        if (repeat and (self.retry is None or not self._same_pending(self.pending,self.retry))) or (len(self.sent)>=(20 if guest else 10) and not exit_row):
             return Seen(PREFIX+'事件对白未变化，请手动检查')
-        if old!=self.pending or max(abs(a-b) for a,b in zip(old_point,self.point))>12:
+        if not self._same_pending(old,self.pending) or max(abs(a-b) for a,b in zip(old_point,self.point))>12:
             return Seen(PREFIX+('核对'+choice_label if menu else '核对事件出口' if exit_row else '核对事件对白'))
         if repeat:
             if now<self.until+1:return Seen(PREFIX+'等待事件对白更新')
             action='事件对白未更新，补点一次'
         return Seen(PREFIX+action,'click',self.point)
+
+    @staticmethod
+    def _same_pending(a,b):
+        if a==b:return True
+        if not a or not b or a[0]!=b[0] or a[2]!=b[2] or a[2]:return False
+        from difflib import SequenceMatcher
+        return SequenceMatcher(None,a[1],b[1]).ratio()>=.90
 
     def still_valid(self,img,reader):
         # Waiting for the cursor to become idle can outlast a dialogue.
@@ -995,7 +1002,7 @@ class PhoneEvent:
         if not self.pending or not self.point:return False
         check=PhoneEvent()
         check.observe(img,None,reader,1.)
-        return bool(check.floor==self.floor and check.pending==self.pending and check.point
+        return bool(check.floor==self.floor and self._same_pending(check.pending,self.pending) and check.point
                     and max(abs(a-b) for a,b in zip(check.point,self.point))<=12)
 
     def record(self,now):
