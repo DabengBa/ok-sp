@@ -453,6 +453,23 @@ class DailyTakeover(unittest.TestCase):
                         Route.send(r,'click',(810,660),nav_check=nav_check)
                     self.assertEqual(perf.call_count,0)
 
+    def test_pass_got_returns_only_right_confirm_button_never_paid_unlock(self):
+        import daily_vision as dv
+        v=Mock()
+        def words(img,x,y,*args):
+            if x==540:return [('获得道具',640,156)]
+            if x==400:return [('解锁「真相的通途」可额外获取',640,398)]
+            if x==380:return [('解锁「真理的信标」',522,651),('确认',752,651)]
+            return []
+        v.words.side_effect=words
+        with patch.object(dv,'navigation',return_value=''):
+            self.assertEqual(dv.pass_got('img',v),(752,651))
+            def swapped(img,x,y,*args):
+                if x==380:return [('确认',752,651),('解锁「真理的信标」',640,651)]
+                return words(img,x,y,*args)
+            v.words.side_effect=swapped
+            self.assertIsNone(dv.pass_got('img',v))
+
     def test_training_navigation_rechecks_after_wait_and_never_replays_a_press(self):
         for target,pressed,success in (((302,401),False,True),((309,400),False,False),
                                        (None,False,False),((300,400),True,False)):

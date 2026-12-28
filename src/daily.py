@@ -27,7 +27,7 @@ START_PAGES={
     'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
     'world':'大世界','menu':'游戏菜单','todo':'待办事项','roam':'城中漫游','training':'历练列表',
-    'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级',
+    'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级','pass_got':'行令领奖',
     'events':'城中大事','first':'城中大事','opening':'城中大事','got':'已获得',
     'estate_city':'城市地产','estate_list':'协助总览','estate_report':'协助报告','estate_team':'协助编队',
     'settings':'游戏设置','combat':'战斗设置','bag':'消耗品背包','map':'副本地图','detail':'历练详情',
@@ -61,6 +61,7 @@ def start_stage(img,reader,plan):
             return 'party'
     if not state and service_screen(dv.gray(img)) in ('daily','peak'):return 'cafe_menu'
     if not state and dv.cafe_exit_dialog(reader,img):return 'cafe_exit'
+    if not state and dv.pass_got(img,reader):return 'pass_got'
     if state in ('','map') and plan.budget and dv.pin_dialog(reader,img):return 'pin'
     if state=='map':
         # The page is known even if travel isn't authorized. Bounded recovery
@@ -682,6 +683,8 @@ class Route:
     def page(self,*names,timeout=9,starting=False):
         def check(img):
             s=start_stage(img,self.reader,self.plan) if starting else dv.navigation(img)
+            if not s and 'pass_got' in names and dv.pass_got(img,self.reader):
+                return 'pass_got'
             return s if s in names else None
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
@@ -976,11 +979,14 @@ class Route:
 
     def pass_finish(self,tab):
         # 纪事 can grant experience directly or show a level-up overlay.
-        # 行录 can show 已获得. Never confirm a purchase or a choice dialog.
+        # 行录 can show 已获得 or the free-tier 获得道具 popup. Never confirm a purchase.
         for _ in range(3):
-            state=self.page(*PASS,'pass_up','got',timeout=11)
+            state=self.page(*PASS,'pass_up','got','pass_got',timeout=11)
             if state=='got':
                 self.click(640,661)
+            elif state=='pass_got':
+                pt=self.stable(lambda img:dv.pass_got(img,self.reader),'未能确认侦探行令「确认」按钮，未点击',5)
+                self.click(*pt,nav_check=lambda img:dv.pass_got(img,self.reader))
             elif state=='pass_up':
                 self.wait(1.2)
                 if self.page(*PASS,'pass_up','got')=='pass_up':
@@ -1649,6 +1655,9 @@ class Route:
             self.note('日常接手 · '+START_PAGES[stage])
             if stage in ('got','pass_up'):
                 self.click(640,661 if stage=='got' else 555)
+            elif stage=='pass_got':
+                pt=self.stable(lambda img:dv.pass_got(img,self.reader),'未能确认侦探行令「确认」按钮，未点击',5)
+                self.click(*pt,nav_check=lambda img:dv.pass_got(img,self.reader))
             elif stage in ('settings','combat') and self.plan.verify_combat and self.book.left>=self.plan.unit:
                 return stage,False
             elif stage in ('settings','combat','cafe_menu'):

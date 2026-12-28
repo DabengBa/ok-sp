@@ -1167,3 +1167,17 @@ def weekly_receipt(v,img):
               if t in ('确认','确定','完成','确认领取','确认奖励','确认完成','继续')
               or ('确认' in t and len(t)<=6)]
         if len(hits)==1:return hits[0]
+
+
+def pass_got(img,v):
+    """Battle pass free-tier claim popup; return only the right-side 确认 button."""
+    if navigation(img) or v is None:return None
+    if not any(t=='获得道具' and abs(x-640)<30 and abs(y-156)<18
+               for t,x,y in v.words(img,540,120,740,210,.78,2.)):return None
+    if not any('真相的通途' in t and '额外获取' in t
+               for t,_,_ in v.words(img,400,360,880,440,.75,2.)):return None
+    rows=v.words(img,380,610,900,690,.78,2.)
+    hits=[(x,y) for t,x,y in rows if t=='确认' and 700<=x<=810 and 625<=y<=675]
+    paid=[x for t,x,_ in rows if '解锁' in t or '信标' in t]
+    if len(hits)==1 and all(x<620 for x in paid):
+        return hits[0]
