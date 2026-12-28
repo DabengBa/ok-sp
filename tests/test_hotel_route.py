@@ -1050,6 +1050,20 @@ class HotelRecovery(unittest.TestCase):
             for t in (1.,1.25):s=r.observe(self.img,draw('floor3'),'doors',t)
             self.assertEqual(s.action,'walk')
 
+    def test_supply_arch_at_y60_crosses_and_x399_strafes_instead_of_yaw(self):
+        r=self.hotel.route
+        r.background=True
+        r.floor=3
+        with patch('hotel_route.doorway',return_value=('supply',401,60)),patch('hotel_route.threshold_center',return_value=None):
+            for t in (1.,1.25):s=r.observe(self.img,draw('floor3'),'doors',t)
+            self.assertEqual((s.action,r.pending),('walk','cross'))
+        r2=self.hotel.route.__class__()
+        r2.background=True
+        r2.floor=3
+        with patch('hotel_route.doorway',return_value=('supply',399,80)),patch('hotel_route.threshold_center',return_value=None):
+            for t in (1.,1.25):s=r2.observe(self.img,draw('floor3'),'doors',t)
+            self.assertEqual(s.action,'left')
+
     def test_background_offset_merchant_door_corrects_toward_opening(self):
         r=self.hotel.route
         r.background=True

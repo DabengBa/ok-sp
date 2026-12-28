@@ -1360,7 +1360,7 @@ class Route:
         # the golden floor sill, while the top 补给商店 banner remains readable.
         if (self.background and target and target[0]=='supply' and floor in (3,9)
                 and self.focus_kind in ('','supply') and not self.inside_shop and not self.vendor
-                and target[2]<60 and 390<=target[1]<=540):
+                and target[2]<=62 and 390<=target[1]<=540):
             return self.propose('cross','穿过补给商店门',(target[1],80),'walk')
         if target and target[2]<105 and (not self.focus_kind or self.focus_kind==target[0]):
             # At close range even a tapped strafe can jump across the whole
@@ -1562,7 +1562,7 @@ class Route:
             lower,upper=(405,630) if wide_shop else (455 if kind=='supply' else 440,610)
             if lower<=x<=upper:
                 return self.propose(kind,'走向'+label,(x,y),'walk')
-            if self.align_steps<14 and 400<=x<=640:
+            if self.align_steps<14 and 360<=x<=640:
                 return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'left' if x<aim else 'right')
         if error>tolerance:
             # Some clients ignore posted mouse motion. Use the same two-frame
