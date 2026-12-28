@@ -169,6 +169,22 @@ class RecoveryTests(unittest.TestCase):
         self.img[166:176,161:169]=220
         self.assertEqual(room_context(self.v,self.img)[1],2)
 
+    def test_pause_choice_accepts_pipe_and_bracket_for_difficulty_i_with_one_stem(self):
+        from hotel_resume import pause_choice
+        img=np.zeros((720,1280,3),np.uint8)
+        img[218:228,167:169]=220
+        def words(im,x,y,*args):
+            if x==18:return [('暂停中',116,63),('进度',57,125),('3/8',55,147)]
+            if x==27:return [('辉煌岁月层级难度|',110,222)]
+            if x==22:return [('继续',111,538),('保留进度',127,597),('退出战斗',127,656)]
+            return []
+        self.v.words.side_effect=words
+        self.assertEqual(pause_choice(self.v,img,3,None),(('辉煌岁月层级',1),(127,597)))
+        self.assertEqual(pause_choice(self.v,img,3,('辉煌岁月层级',1)),(('辉煌岁月层级',1),(127,597)))
+        self.assertIsNone(pause_choice(self.v,img,3,('辉煌岁月层级',2)))
+        img[218:228,171:173]=220
+        self.assertIsNone(pause_choice(self.v,img,3,None))
+
     def test_room_and_pause_iii_accept_1080p_right_shifted_stems(self):
         from hotel_resume import room_context
         # Real 1080p HUD stems sit at x=163, 167-168, 172-173 (+3 px vs 1440p).

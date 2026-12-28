@@ -95,6 +95,11 @@ def pause_choice(v,img,floor,expected=None):
                 return
             break
         missing.update(tier for tier in TIERS if tier+'难度' in difficulty)
+        if not extra_strokes:
+            missing.update(tier for tier in TIERS
+                           if (expected is None or expected==(tier,1))
+                           and any(tier+'难度'+s in difficulty for s in ('|','「'))
+                           and one_stem(img,165+16*(len(tier)-6),218))
         extra_strokes.update(tier for tier in TIERS
                              if any(tier+'难度'+s in difficulty for s in ('IIII','IIIII')))
     else:
