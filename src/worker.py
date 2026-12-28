@@ -747,7 +747,8 @@ class Worker(QObject):
                     grapple=doors and hotel.stage=='doors' and seen.action=='F' and hotel.route.pending=='grapple'
                     entry_target=hotel.entry.target if navigating and not hotel.stage else None
                     entry_choice=bool(entry_target and (entry_target[0] in ENTRY or entry_target[0] in TIERS
-                                                        or entry_target[0].startswith('选择难度 ')))
+                                                        or entry_target[0].startswith('选择难度 ')
+                                                        or entry_target[0]=='点击空白处关闭每周报酬'))
                     entry_click=bool(entry_choice and seen.action=='click'
                                      and entry_target[0]==hotel.entry.word and seen.label==HOTEL_PREFIX+hotel.entry.word)
                     nav=None

@@ -114,6 +114,20 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(see(4).action)
         self.assertTrue(r.halted)
 
+    def test_at_desk_accepts_weekly_overlay_but_rejects_world_or_empty(self):
+        import hotel_entry
+        rows={25:[],
+              345:[('每周报酬',452,231)]+[(str(i*500),292+100*i,275) for i in range(1,7)],
+              994:[('功绩进度',1070,505)]}
+        self.v.words.side_effect=lambda img,x,*args:rows.get(x,[])
+        with patch.object(hotel_entry.dv,'navigation',return_value=''):
+            self.assertTrue(hotel_entry.at_desk(self.img,self.v))
+        with patch.object(hotel_entry.dv,'navigation',return_value='world'):
+            self.assertIsNone(hotel_entry.at_desk(self.img,self.v))
+        rows[345].pop()
+        with patch.object(hotel_entry.dv,'navigation',return_value=''):
+            self.assertIsNone(hotel_entry.at_desk(self.img,self.v))
+
     def test_room_iii_requires_three_separate_stems_to_correct_ocr(self):
         from hotel_resume import room_context
         self.v.words.side_effect=None

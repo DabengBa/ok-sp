@@ -85,6 +85,9 @@ def at_desk(img, reader):
         return None
     if any(t == '希尔伯特旅馆' for t, _, _ in reader.words(img, 25, 18, 245, 75, .80, 1.5)):
         return True
+    from hotel_resume import weekly_overlay
+    if weekly_overlay(reader, img):
+        return True
 
 
 def travel(route):
