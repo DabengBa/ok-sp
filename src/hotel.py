@@ -225,10 +225,12 @@ def finish_objective(v,img):
 
 
 def at_checkout(stage,g,v,img):
-    # Bright walls can wash out one HUD icon. Still require the exact final
+    # Bright walls or the glowing exit portal can wash out two HUD icons.
+    # Still require strong exit/progress/level anchors plus the exact final
     # fraction and objective before moving, even after a missed room match.
-    return (stage=='lobby' or (not stage and sum(score(g,k)>.76 for k in
-            ('progress','level','exit'))>=2)) and finish_objective(v,img)
+    return (stage=='lobby' or (not stage and (
+                sum(score(g,k)>.76 for k in ('progress','level','exit'))>=2
+                or (score(g,'exit')>.90 and score(g,'progress')>.65 and score(g,'level')>.55)))) and finish_objective(v,img)
 
 
 def door_objective(v,img,g):

@@ -158,6 +158,21 @@ class RecoveryTests(unittest.TestCase):
         with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
             self.assertEqual(room_objective(g,self.v,self.img),'')
 
+    def test_at_checkout_accepts_glowing_exit_door_washed_hud(self):
+        from hotel import at_checkout
+        scores={'progress':.723,'exit':.955,'level':.611}
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]), \
+             patch('hotel.finish_objective',return_value=True):
+            self.assertTrue(at_checkout('',None,self.v,self.img))
+        scores['exit']=.80
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]), \
+             patch('hotel.finish_objective',return_value=True):
+            self.assertFalse(at_checkout('',None,self.v,self.img))
+        scores['exit']=.955
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]), \
+             patch('hotel.finish_objective',return_value=False):
+            self.assertFalse(at_checkout('',None,self.v,self.img))
+
     def test_room_iii_requires_three_separate_stems_to_correct_ocr(self):
         from hotel_resume import room_context
         self.v.words.side_effect=None
