@@ -264,10 +264,10 @@ class Desktop(QDialog):
         hint=QLabel()
         if host:
             i18n.bind_attr(hint,'setText','请在主助手控制任务，按 F8 停止。需要手动操作游戏时取消「仅观看」。'
-                                          '可最小化此预览，请勿最小化游戏。')
+                                          '可最小化此预览，请勿最小化游戏；结束时直接点击右上角 × 会停止任务并注销此桌面。')
         else:
             i18n.bind_attr(hint,'setText','在此桌面打开 OK-SP 和游戏，保持游戏窗口可见。切回主桌面即可使用自己的鼠标。'
-                                          '结束时先在此停止任务，退出游戏和助手，再从 Windows 开始菜单注销此桌面。')
+                                          '结束时直接点击右上角 ×，即可退出并注销此桌面。')
         hint.setWordWrap(True)
         root.addWidget(hint)
         self.view.connected.connect(self.connected)
@@ -390,18 +390,27 @@ class Desktop(QDialog):
         if self.host:self.host.lost(raw)
 
     def closeEvent(self,event):
-        prompt=i18n.t('断开连接将停止主助手的子会话任务，游戏仍可能继续运行。仍要断开吗？' if self.host else
-                      '断开预览不会注销子会话，里面的程序可能继续运行。请确认已停止任务。仍要断开吗？')
-        if self.active and QMessageBox.question(self,i18n.t('断开独立桌面？'),prompt,
+        prompt=i18n.t('关闭此窗口将停止任务并注销子会话，里面的游戏和全部程序都会关闭。确定退出吗？' if self.host else
+                      '关闭此窗口将退出并注销子会话，里面的游戏和全部程序都会关闭。确定退出吗？')
+        if self.active and QMessageBox.question(self,i18n.t('退出并注销子会话？'),prompt,
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             event.ignore()
             return
+        should_logoff=self.active
         self.stop_cleanup()
-        event.accept()
+        if should_logoff:
+            _signal_child_bus_stop()
         if self.host:
             host=self.host
             host.lost('已关闭独立桌面')
             host.release()
+        if should_logoff:
+            try:
+                logoff_child_session()
+            except Exception as exc:
+                parent=self if (_qt_is_valid(self) and self.isVisible()) else None
+                QMessageBox.warning(parent,i18n.t('注销子会话失败'),i18n.translate_event(str(exc)))
+        event.accept()
 
     def reject(self):
         # Escape must not tear down the viewer without a disconnect warning.
@@ -507,6 +516,32 @@ class _Host:
             dialog.hide()
             dialog.view.dispose()
             dialog.deleteLater()
+
+
+def _signal_child_bus_stop():
+    try:
+        from project_paths import ROOT
+        bus=ROOT/'runtime'/'agent_bus_child'
+        if bus.is_dir():
+            (bus/'stop_combat_assist.request').write_text('stop',encoding='utf-8')
+            (bus/'stop.request').write_text('stop',encoding='utf-8')
+    except OSError:
+        pass
+
+
+def logoff_child_session(api=None):
+    """Sign out the local Windows child session safely. Never logs off the current session."""
+    if api is None:
+        api=windows()
+    if api.in_child_session()[0]:
+        return False
+    sid=api.child_session_id()
+    current=api.current_session_id()
+    if isinstance(sid,bool) or not isinstance(sid,int) or sid<=0 or sid==current:
+        return False
+    import win32ts
+    win32ts.WTSLogoffSession(win32ts.WTS_CURRENT_SERVER_HANDLE,sid,False)
+    return True
 
 
 def _active_child(api):

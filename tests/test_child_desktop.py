@@ -325,3 +325,32 @@ class DesktopTests(unittest.TestCase):
             self.api.process_session_id.return_value=11
             self.assertTrue(desktop.offer_reconnect('runtime',lock))
             show.assert_called_once_with('runtime')
+
+    def test_close_viewer_logs_off_active_child_session_on_yes(self):
+        dialog=desktop.Desktop(FakeView)
+        self.addCleanup(dialog.deleteLater)
+        dialog.start()
+        self.api.current_session_id.return_value=1
+        self.api.child_session_id.return_value=3
+        self.messages.question.return_value=QMessageBox.No
+        with patch('win32ts.WTSLogoffSession') as logoff,patch.object(desktop,'_signal_child_bus_stop') as stop_bus:
+            self.assertFalse(dialog.close())
+            logoff.assert_not_called()
+            stop_bus.assert_not_called()
+            self.messages.question.return_value=QMessageBox.Yes
+            self.assertTrue(dialog.close())
+            stop_bus.assert_called_once()
+            logoff.assert_called_once()
+            self.assertEqual(logoff.call_args.args[1],3)
+            self.assertFalse(logoff.call_args.args[2])
+
+    def test_logoff_child_session_refuses_current_or_invalid_session(self):
+        self.api.current_session_id.return_value=1
+        with patch('win32ts.WTSLogoffSession') as logoff:
+            for bad in (None,0,-1,1,True,'3'):
+                self.api.child_session_id.return_value=bad
+                self.assertFalse(desktop.logoff_child_session(self.api))
+            self.api.in_child_session.return_value=(True,'child')
+            self.api.child_session_id.return_value=3
+            self.assertFalse(desktop.logoff_child_session(self.api))
+            logoff.assert_not_called()
