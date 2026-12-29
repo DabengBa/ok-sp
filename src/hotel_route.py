@@ -2419,7 +2419,7 @@ class Route:
         if self.background and y<100:
             # The avatar hides the sill at a wide, head-on shop entrance.
             # Two matching readings of the labelled crest suffice here.
-            wide_shop=kind=='supply' and y<60
+            wide_shop=kind=='supply' and y<=62
             lower,upper=(405,630) if wide_shop else (455 if kind=='supply' else 440,610)
             if lower<=x<=upper:
                 return self.propose(kind,'走向'+label,(x,y),'walk')

@@ -157,6 +157,34 @@ class RecoveryTests(unittest.TestCase):
         scores['doors']=.44
         with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
             self.assertEqual(room_objective(g,self.v,self.img),'')
+        # Glare-washed point-blank open door (exit=0.447, progress=0.445, level=0.613, doors=0.564)
+        scores.update({'doors':.564,'progress':.445,'level':.613,'exit':.447})
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room_objective(g,self.v,self.img),'doors')
+        scores['progress']=.39
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertEqual(room_objective(g,self.v,self.img),'')
+        from hotel import room_takeover_candidate
+        scores.update({'doors':.564,'progress':.445,'level':.613,'exit':.447})
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertTrue(room_takeover_candidate(g))
+        scores['progress']=.39
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertFalse(room_takeover_candidate(g))
+        scores['progress']=.445
+        g[30:40,30:40]=100
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertFalse(room_takeover_candidate(g))
+        # Strong-progress supply door glare (3/8 t390s: doors=0.412, progress=0.804, level=0.568, exit=0.730)
+        g[30:40,30:40]=235
+        scores.update({'doors':.412,'progress':.804,'level':.568,'exit':.730})
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertTrue(room_takeover_candidate(g))
+            self.assertEqual(room_objective(g,self.v,self.img),'doors')
+        scores['doors']=.39
+        with patch('hotel.score',side_effect=lambda _g,k:scores[k]),patch('hotel.timed_battle',return_value=''):
+            self.assertFalse(room_takeover_candidate(g))
+            self.assertEqual(room_objective(g,self.v,self.img),'')
 
     def test_at_checkout_accepts_glowing_exit_door_washed_hud(self):
         from hotel import at_checkout

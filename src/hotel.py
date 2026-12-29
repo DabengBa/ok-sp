@@ -138,6 +138,32 @@ def room(g):
     return 'lobby'
 
 
+def sconce_doors_candidate(g,*,doors_score=None,progress_score=None,level_score=None,exit_score=None):
+    """True when a wall sconce washes out the top-left HUD but door anchors remain."""
+    if g is None:return False
+    ds=score(g,'doors') if doors_score is None else doors_score
+    ps=score(g,'progress') if progress_score is None else progress_score
+    ls=score(g,'level') if level_score is None else level_score
+    es=score(g,'exit') if exit_score is None else exit_score
+    if timed_battle(g) or float(g[20:70,20:70].max())<=180.:return False
+    # Clause A: standard sconce glare (keeps doors=0.44 / progress=0.751 negative case rejected).
+    # Clause B: strong progress anchor (3/8 supply door glare: progress=0.804, exit=0.730, doors=0.412).
+    return ((ds>=.45 and ps>=.40 and ls>=.60)
+            or (ps>=.78 and es>=.70 and ds>=.40 and ls>=.55))
+
+
+def room_takeover_candidate(g):
+    """Shared pre-filter before calling room_objective() during mid-flow takeover."""
+    ps=score(g,'progress')
+    es=score(g,'exit')
+    ds=score(g,'doors')
+    ls=score(g,'level')
+    return ((ps>=.78 and es>=.78)
+            or (es>.90 and ds>.45)
+            or sconce_doors_candidate(g,doors_score=ds,progress_score=ps,
+                                      level_score=ls,exit_score=es))
+
+
 def room_objective(g,v,img):
     stage=room(g)
     # OCR may classify the page, but never authorizes a click by itself.
@@ -158,9 +184,9 @@ def room_objective(g,v,img):
         level_score=score(g,'level')
         doors_score=score(g,'doors')
         standard=progress_score>=.78 and (exit_score>=.78 or level_score>=.78)
-        sconce_doors=(g is not None and doors_score>=.45 and progress_score>=.45
-                      and level_score>=.60 and not timed_battle(g)
-                      and float(g[20:70,20:70].max())>180.)
+        sconce_doors=sconce_doors_candidate(g,doors_score=doors_score,
+                                            progress_score=progress_score,level_score=level_score,
+                                            exit_score=exit_score)
         if not standard and not sconce_doors and (exit_score<=.75 or doors_score<.40):return stage
         header=v.words(img,20,89,235,226,.76,2)
         fraction=any(re.fullmatch(r'(?:[1-8]/8|(?:[1-9]|1[0-2])/12)',s) and abs(y-111)<10
