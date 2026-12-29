@@ -26,6 +26,30 @@ class CaptureUnavailable(RuntimeError):
     """All capture methods failed on this request."""
 
 
+_CHILD_DISC_CACHE = (0.0, False)
+
+
+def child_session_disconnected(now=None):
+    """Return True when running inside a Windows child session that is not Active."""
+    global _CHILD_DISC_CACHE
+    stamp = time.monotonic() if now is None else now
+    cached_at, cached = _CHILD_DISC_CACHE
+    if now is None and stamp - cached_at < 1.0:
+        return cached
+    disconnected = False
+    try:
+        from ok.child_session import win_api
+        sid = win_api.current_session_id()
+        state = win_api.session_state(sid) if sid else ''
+        in_child, _ = win_api.in_child_session()
+        disconnected = bool(sid) and (state == 'Disconnected' or (in_child and state != 'Active'))
+    except Exception:
+        disconnected = False
+    if now is None:
+        _CHILD_DISC_CACHE = (stamp, disconnected)
+    return disconnected
+
+
 class StaleFrame(RuntimeError):
     """No safe new frame. Keep the session open, withhold actions."""
 
@@ -510,6 +534,8 @@ class Capture:
                 self.health.failed(name,exc)
                 self._fail_backend(name)
                 self.close()
+        if child_session_disconnected():
+            raise CaptureUnavailable("独立桌面已断开连接（Disconnected），请重新连接独立桌面")
         raise CaptureUnavailable("窗口画面不可用，等待游戏恢复")
 
     def _open(self,h,width,height,sig,name,ctor):

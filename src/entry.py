@@ -1204,9 +1204,10 @@ class Entry(QObject):
                 try:
                     captured=time.monotonic()
                     img=cams[launcher].grab(h)
-                except RuntimeError:
+                except RuntimeError as exc:
                     flow.previous=None
-                    show('等待有效窗口画面')
+                    msg=str(exc)
+                    show(msg if '已断开' in msg else '等待有效窗口画面')
                     continue
                 if not launcher and getattr(self,'window_only',False):
                     # Starting with the assistant never confirms login, a

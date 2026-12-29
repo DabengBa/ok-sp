@@ -565,12 +565,46 @@ HANDLERS = {
 }
 
 
+_LIVE_CAPTURE_OPS = {'snap', 'eval_vision', 'action', 'run_step', 'run_hotel', 'resize_game', 'enter_game'}
+
+
+def _child_session_live_guard(op, cmd):
+    """Fail fast inside a Disconnected child session instead of waiting minutes for frames."""
+    if op not in _LIVE_CAPTURE_OPS:
+        return None
+    if op == 'eval_vision' and cmd.get('image'):
+        return None
+    try:
+        from ok.child_session import win_api
+        sid = win_api.current_session_id()
+        state = win_api.session_state(sid) if sid else ''
+        in_child, _ = win_api.in_child_session()
+        if not in_child and state != 'Disconnected':
+            return None
+        if state != 'Active':
+            return {
+                'ok': False,
+                'id': cmd.get('id', ''),
+                'op': op,
+                'error': 'child_session_disconnected',
+                'session_id': sid,
+                'session_state': state,
+            }
+    except Exception:
+        return None
+    return None
+
+
 def execute_command_dict(cmd, bus_dir=DEFAULT_BUS_DIR):
     bus_dir = Path(bus_dir)
     op = str(cmd.get('op', '')).strip()
     handler = HANDLERS.get(op)
     if handler is None:
         return {'ok': False, 'id': cmd.get('id', ''), 'op': op, 'error': f'unsupported_op: {op}'}
+    guard = _child_session_live_guard(op, cmd)
+    if guard is not None:
+        guard['elapsed_sec'] = 0.0
+        return guard
     started = time.time()
     try:
         res = handler(cmd, bus_dir)
@@ -1131,7 +1165,133 @@ def _exec_launch_gui(cmd, bus_dir):
     return {'ok': True, 'op': 'launch_gui', 'already_running': False, 'pid': proc.pid}
 
 
+def _exec_child_connect(cmd, bus_dir):
+    """Host-side only: reconnect an existing/disconnected child session using saved Windows credentials."""
+    from ok.child_session import win_api
+    import child_creds
+
+    if win_api.in_child_session()[0]:
+        return {'ok': False, 'op': 'child_connect', 'error': 'already_in_child_session'}
+    sid = win_api.child_session_id()
+    state = win_api.session_state(sid) if sid else ''
+    if sid and state == 'Active':
+        return {
+            'ok': True,
+            'op': 'child_connect',
+            'already_active': True,
+            'child_session_id': sid,
+            'session_state': state,
+        }
+    if child_creds.load() is None:
+        return {
+            'ok': False,
+            'op': 'child_connect',
+            'error': 'no_saved_credentials',
+            'child_session_id': sid,
+            'session_state': state,
+        }
+    pyw = ROOT / '.venv' / 'Scripts' / 'pythonw.exe'
+    exe = str(pyw if pyw.is_file() else sys.executable)
+    args = [exe, '-X', 'utf8', str(ROOT / 'src' / 'dev_child_workspace.py'), '--connect-only']
+    if cmd.get('minimized', True):
+        args.append('--minimized')
+    proc = subprocess.Popen(args, cwd=str(ROOT), close_fds=True)
+    wait_sec = float(cmd.get('wait_sec', 30))
+    deadline = time.monotonic() + wait_sec
+    while time.monotonic() < deadline:
+        sid = win_api.child_session_id()
+        state = win_api.session_state(sid) if sid else ''
+        if sid and state == 'Active':
+            return {
+                'ok': True,
+                'op': 'child_connect',
+                'already_active': False,
+                'child_session_id': sid,
+                'session_state': state,
+                'viewer_pid': proc.pid,
+            }
+        if proc.poll() is not None:
+            break
+        time.sleep(0.5)
+    sid = win_api.child_session_id()
+    state = win_api.session_state(sid) if sid else ''
+    return {
+        'ok': bool(sid and state == 'Active'),
+        'op': 'child_connect',
+        'child_session_id': sid,
+        'session_state': state,
+        'viewer_pid': proc.pid,
+        'error': None if (sid and state == 'Active') else 'child_connect_timeout',
+    }
+
+
 HANDLERS['child_probe'] = _exec_child_probe
+HANDLERS['child_connect'] = _exec_child_connect
+
+
+def _exec_combat_assist(cmd, bus_dir):
+    """Host or child: start/status/stop the persistent standalone combat-assist process in child session."""
+    import psutil
+    from ok.child_session import win_api
+
+    action = str(cmd.get('action', 'status')).strip().lower()
+    state_file = CHILD_BUS_DIR / 'combat_assist.json'
+    stop_file = CHILD_BUS_DIR / 'stop_combat_assist.request'
+
+    def _status():
+        if not state_file.is_file():
+            return {'running': False, 'pid': 0, 'status': 'not_started'}
+        try:
+            d = json.loads(state_file.read_text(encoding='utf-8'))
+            pid = int(d.get('pid') or 0)
+            alive = bool(pid and time.time() - float(d.get('alive_at') or 0) < 15 and psutil.pid_exists(pid) and d.get('running'))
+            d['alive'] = alive
+            return d
+        except Exception as exc:
+            return {'running': False, 'error': str(exc)}
+
+    if action == 'status':
+        return {'ok': True, 'op': 'combat_assist', 'action': 'status', **_status()}
+    if action == 'stop':
+        stop_file.write_text('stop', encoding='utf-8')
+        return {'ok': True, 'op': 'combat_assist', 'action': 'stop_requested'}
+    if action == 'start':
+        cur = _status()
+        if cur.get('alive'):
+            return {'ok': True, 'op': 'combat_assist', 'action': 'already_running', **cur}
+        script = ROOT / 'src' / 'dev_combat_assist.py'
+        pyw = Path(sys.executable).with_name('pythonw.exe')
+        exe = pyw if pyw.is_file() else Path(sys.executable)
+        if win_api.in_child_session()[0]:
+            err_log = (CHILD_BUS_DIR / 'stderr_combat_assist.txt').open('ab')
+            proc = subprocess.Popen(
+                [str(exe), '-X', 'utf8', str(script)],
+                cwd=str(ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=err_log,
+                stderr=err_log,
+                creationflags=0x00000008 | 0x00000200,  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            )
+            pid = proc.pid
+        else:
+            from dev_child_workspace import _run_in_session
+            sid = int(cmd.get('child_session_id') or win_api.child_session_id() or 0)
+            if not sid or win_api.session_state(sid) != 'Active':
+                return {'ok': False, 'op': 'combat_assist', 'error': 'no_active_child_session'}
+            _run_in_session(sid, exe, args=[str(script)], workdir=ROOT,
+                            description='OK-SP Combat Assist (Child Session)', elevated=True)
+            pid = 0
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            cur = _status()
+            if cur.get('alive'):
+                return {'ok': True, 'op': 'combat_assist', 'action': 'started', **cur}
+            time.sleep(0.3)
+        return {'ok': False, 'op': 'combat_assist', 'action': 'start', 'spawn_pid': pid, 'error': 'combat_assist_heartbeat_timeout', **_status()}
+    return {'ok': False, 'op': 'combat_assist', 'error': f'unsupported_action: {action}'}
+
+
+HANDLERS['combat_assist'] = _exec_combat_assist
 HANDLERS['child_tests'] = _exec_child_tests
 HANDLERS['child_enable'] = _exec_child_enable
 HANDLERS['child_daemon'] = _exec_child_daemon

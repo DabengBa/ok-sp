@@ -129,6 +129,57 @@ class DevAgentDaemonTests(unittest.TestCase):
         self.assertFalse(old_dir.exists())
         self.assertTrue(keep_dir.exists())
 
+    def test_child_session_disconnected_guard_fails_fast_and_allows_offline(self):
+        from unittest.mock import patch, Mock
+        import screen
+
+        fake_api = Mock()
+        fake_api.in_child_session.return_value = (True, 'child')
+        fake_api.current_session_id.return_value = 3
+        fake_api.session_state.return_value = 'Disconnected'
+
+        with patch.dict(sys.modules, {'ok.child_session.win_api': fake_api}):
+            for op in ('snap', 'enter_game', 'run_hotel', 'resize_game'):
+                res = execute_command_dict({'id': f'g_{op}', 'op': op}, bus_dir=self.bus)
+                self.assertFalse(res['ok'])
+                self.assertEqual(res['error'], 'child_session_disconnected')
+                self.assertEqual(res['session_state'], 'Disconnected')
+
+            # Offline eval_vision with an explicit image file stays usable even while disconnected.
+            img_path = self.bus / 'offline.jpg'
+            write_image(img_path, np.full((720, 1280, 3), 60, np.uint8))
+            off = execute_command_dict({'id': 'off1', 'op': 'eval_vision', 'image': str(img_path), 'ocr': False}, bus_dir=self.bus)
+            self.assertTrue(off['ok'], off)
+
+            # screen.child_session_disconnected reflects the real state when now is explicit.
+            self.assertTrue(screen.child_session_disconnected(now=100.0))
+            fake_api.session_state.return_value = 'Active'
+            self.assertFalse(screen.child_session_disconnected(now=101.0))
+
+    def test_child_connect_checks_state_and_credentials(self):
+        from unittest.mock import patch, Mock
+
+        fake_api = Mock()
+        fake_api.in_child_session.return_value = (True, 'child')
+        with patch.dict(sys.modules, {'ok.child_session.win_api': fake_api}):
+            res = execute_command_dict({'id': 'c1', 'op': 'child_connect'}, bus_dir=self.bus)
+            self.assertFalse(res['ok'])
+            self.assertEqual(res['error'], 'already_in_child_session')
+
+        fake_api.in_child_session.return_value = (False, 'console')
+        fake_api.child_session_id.return_value = 3
+        fake_api.session_state.return_value = 'Active'
+        with patch.dict(sys.modules, {'ok.child_session.win_api': fake_api}):
+            res = execute_command_dict({'id': 'c2', 'op': 'child_connect'}, bus_dir=self.bus)
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['already_active'])
+
+        fake_api.session_state.return_value = 'Disconnected'
+        with patch.dict(sys.modules, {'ok.child_session.win_api': fake_api}), patch('child_creds.load', return_value=None):
+            res = execute_command_dict({'id': 'c3', 'op': 'child_connect'}, bus_dir=self.bus)
+            self.assertFalse(res['ok'])
+            self.assertEqual(res['error'], 'no_saved_credentials')
+
 
 if __name__ == '__main__':
     unittest.main()

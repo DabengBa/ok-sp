@@ -240,7 +240,8 @@ def launch_in_child(*, start_gui=True, start_game=True, start_daemon=False, laun
     return result
 
 
-def ensure_viewer_and_launch(*, start_gui=True, start_game=True, start_daemon=False, launcher_path=None):
+def ensure_viewer_and_launch(*, start_gui=True, start_game=True, start_daemon=False,
+                             launcher_path=None, connect_only=False, minimize_after_login=False):
     """If no active child session exists, open the OK-SP child desktop viewer and auto-launch on login."""
     from ok.child_session import win_api
 
@@ -250,7 +251,7 @@ def ensure_viewer_and_launch(*, start_gui=True, start_game=True, start_daemon=Fa
         win_api.enable(True)
 
     child_id = win_api.child_session_id()
-    if child_id and win_api.session_state(child_id) == 'Active':
+    if not connect_only and child_id and win_api.session_state(child_id) == 'Active':
         res = launch_in_child(
             start_gui=start_gui,
             start_game=start_game,
@@ -260,44 +261,59 @@ def ensure_viewer_and_launch(*, start_gui=True, start_game=True, start_daemon=Fa
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get('ok') else 1
 
-    # No active child session yet: open the native child desktop viewer on the main desktop,
-    # and automatically launch GUI + Silver Palace the moment login completes.
+    # No active child session yet (or connect-only viewer requested): open the native
+    # child desktop viewer on the main desktop using Windows Credential Manager if saved.
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     import child_desktop
 
     app = QApplication.instance() or QApplication(sys.argv)
-    view_cls = child_desktop.prepare_viewer()
-    dlg = child_desktop.Desktop(view_cls)
-    launched = {'done': False}
+    lock = child_desktop.view_lock(ROOT / 'runtime')
+    if not lock.tryLock(0):
+        print(json.dumps({'ok': True, 'viewer': 'already_running'}, ensure_ascii=False), flush=True)
+        return 0
 
-    def poll_and_launch():
-        if launched['done']:
-            return
-        sid = win_api.child_session_id()
-        if sid and win_api.session_state(sid) == 'Active':
-            launched['done'] = True
-            dlg.state.setText('已登录 · 正在免 UAC 拉起 OK-SP 和白银之城…')
+    try:
+        view_cls = child_desktop.prepare_viewer()
+        dlg = child_desktop.Desktop(view_cls)
+        launched = {'done': False}
 
-            def worker():
-                res = launch_in_child(
-                    start_gui=start_gui,
-                    start_game=start_game,
-                    start_daemon=start_daemon,
-                    launcher_path=launcher_path,
-                )
-                print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+        def poll_and_launch():
+            if launched['done']:
+                return
+            sid = win_api.child_session_id()
+            if sid and win_api.session_state(sid) == 'Active':
+                launched['done'] = True
+                if connect_only:
+                    dlg.state.setText('已连接独立桌面 · 保持在线（请勿最小化子会话内的游戏）')
+                    if minimize_after_login:
+                        QTimer.singleShot(800, dlg.showMinimized)
+                    print(json.dumps({'ok': True, 'child_session_id': sid, 'session_state': 'Active'},
+                                     ensure_ascii=False), flush=True)
+                    return
+                dlg.state.setText('已登录 · 正在免 UAC 拉起 OK-SP 和白银之城…')
 
-            threading.Thread(target=worker, daemon=True).start()
+                def worker():
+                    res = launch_in_child(
+                        start_gui=start_gui,
+                        start_game=start_game,
+                        start_daemon=start_daemon,
+                        launcher_path=launcher_path,
+                    )
+                    print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
 
-    timer = QTimer(dlg)
-    timer.timeout.connect(poll_and_launch)
-    timer.start(800)
+                threading.Thread(target=worker, daemon=True).start()
 
-    # Auto-click connect button once shown so the user only enters Windows credentials.
-    QTimer.singleShot(300, dlg.connect_button.click)
-    dlg.exec()
-    return 0
+        timer = QTimer(dlg)
+        timer.timeout.connect(poll_and_launch)
+        timer.start(500)
+
+        # Auto-click connect button once shown so saved credentials log in automatically.
+        QTimer.singleShot(300, dlg.connect_button.click)
+        dlg.exec()
+        return 0
+    finally:
+        lock.unlock()
 
 
 def main(argv=None):
@@ -307,6 +323,8 @@ def main(argv=None):
     parser.add_argument('--with-daemon', action='store_true', help='Also start dev_agent_daemon inside child session')
     parser.add_argument('--launcher', default='', help='Override launcher path')
     parser.add_argument('--no-viewer', action='store_true', help='Fail instead of opening viewer if no child session')
+    parser.add_argument('--connect-only', action='store_true', help='Keep native child desktop viewer connected only')
+    parser.add_argument('--minimized', action='store_true', help='Minimize viewer after child login completes')
     args = parser.parse_args(argv)
 
     if args.no_viewer:
@@ -324,6 +342,8 @@ def main(argv=None):
         start_game=not args.no_game,
         start_daemon=args.with_daemon,
         launcher_path=args.launcher or None,
+        connect_only=args.connect_only,
+        minimize_after_login=args.minimized,
     )
 
 
